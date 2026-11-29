@@ -1,5 +1,6 @@
 import { h, btn, card, DASH } from '../ui.js';
 import { managementView } from './imu-management-state.js';
+import { executionText } from './policy-execution-state.js';
 
 const DIRECTIONS = { down: '下方', right: '右侧', back: '后方', up: '上方' };
 
@@ -11,6 +12,7 @@ export function createImuManagement(ctx) {
   const mount = h('span.kv-v.mono');
   const health = h('span.kv-v');
   const application = h('div.hint-line');
+  const execution = h('div.hint-line');
   const error = h('div.hint-line');
   const description = h('div.hint-line');
   const calibrationStatus = h('span.kv-v');
@@ -31,6 +33,7 @@ export function createImuManagement(ctx) {
     row('运行安装配置', mount), row('运行健康状态', health), application,
     h('div.row', { style: { marginTop: '12px', gap: '8px' } }, select, save, restart, refresh),
     description, error,
+    h('h3', 'robotd 策略执行诊断'), execution,
     h('hr'), h('h3', { style: { margin: '8px 0' } }, '机体对齐标定'),
     row('标定状态', calibrationStatus), calibrationSteps, calibrationResult,
     h('div.row', { style: { marginTop: '10px', gap: '8px', flexWrap: 'wrap' } },
@@ -49,6 +52,7 @@ export function createImuManagement(ctx) {
   function paint(data = {}) {
     if (disposed) return;
     current = data;
+    execution.textContent = executionText(data.available === true ? data.execution : null);
     const view = managementView(data);
     configText.textContent = view.configured;
     effective.textContent = view.effective;

@@ -1,5 +1,6 @@
 /* 共享真实 MicroDuck CAD 3D 姿态渲染器；保留现有舵机元数据与页面接口。 */
 import { Duck3D, JOINT_NAMES as MODEL_JOINT_NAMES } from '../duck3d.js';
+import { mirrorLegId, legIdsMirrored } from './servo-mapping.js';
 
 export const JOINTS = [
   { id: 10, idx: 0, key: 'right_hip_yaw', cn: '右髋偏航', group: '右腿' },
@@ -77,11 +78,12 @@ function cssColor(name, fallback) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
 }
 
-function modelJointsFromTicks(ticks, directions = null) {
+export function modelJointsFromTicks(ticks, directions = null, mirrored = false) {
   const values = new Array(MODEL_JOINT_NAMES.length).fill(0);
   for (const joint of JOINTS) {
     const modelIndex = MODEL_INDEX_BY_ID.get(joint.id);
-    if (modelIndex != null) values[modelIndex] = rad(ticks[joint.idx]) * (directions?.get(joint.id) ?? 1);
+    const physicalId = mirrorLegId(joint.id, mirrored);
+    if (modelIndex != null) values[modelIndex] = rad(ticks[IDS.indexOf(physicalId)]) * (directions?.get(physicalId) ?? 1);
   }
   return values;
 }
@@ -145,6 +147,7 @@ export function createDuck(canvas, opts = {}) {
   let directPose = null;
   let source = '中位姿态';
   let directions = null;
+  let mirrored = false;
   let gravity = null;
   let onPick = null;
   let loadError = '';
@@ -162,7 +165,7 @@ export function createDuck(canvas, opts = {}) {
   };
   const applySelection = () => {
     if (!renderer?.ready) return;
-    const name = selectedId == null ? null : MODEL_JOINT_NAMES[MODEL_INDEX_BY_ID.get(selectedId)];
+    const name = selectedId == null ? null : MODEL_JOINT_NAMES[MODEL_INDEX_BY_ID.get(mirrorLegId(selectedId, mirrored))];
     renderer.select(name, cssColor('--duck-shell', '#86D3CC'));
   };
   const applyTheme = () => {
@@ -172,7 +175,7 @@ export function createDuck(canvas, opts = {}) {
       accent: cssColor('--duck-accent', '#F5B400'),
     });
     renderer.select(
-      selectedId == null ? null : MODEL_JOINT_NAMES[MODEL_INDEX_BY_ID.get(selectedId)],
+      selectedId == null ? null : MODEL_JOINT_NAMES[MODEL_INDEX_BY_ID.get(mirrorLegId(selectedId, mirrored))],
       cssColor('--duck-shell', '#86D3CC'),
     );
   };
@@ -203,12 +206,12 @@ export function createDuck(canvas, opts = {}) {
       applySelection();
       updateStatus();
     };
-    renderer.setJoints(modelJointsFromTicks(currentPose, directions));
+    renderer.setJoints(modelJointsFromTicks(currentPose, directions, mirrored));
     renderer.load(new URL('../model/', import.meta.url).href).then(() => {
       if (!alive) return;
       applyTheme();
       renderer.setView(viewName());
-      renderer.setJoints(directPose || modelJointsFromTicks(currentPose, directions));
+      renderer.setJoints(directPose || modelJointsFromTicks(currentPose, directions, mirrored));
       renderer.setGravity(gravity);
       applySelection();
       updateStatus();
@@ -223,12 +226,17 @@ export function createDuck(canvas, opts = {}) {
     currentPose = normalizePose(pose);
     directPose = null;
     source = pose ? '舵机实时刻度（已应用零位和软件方向）' : '中位姿态（非实时）';
-    renderer?.setJoints(modelJointsFromTicks(currentPose, directions));
+    renderer?.setJoints(modelJointsFromTicks(currentPose, directions, mirrored));
     updateStatus();
     return immediate;
   }
 
   function setState(state = {}) {
+    const nextMapping = legIdsMirrored(state);
+    if (mirrored !== nextMapping) {
+      mirrored = nextMapping;
+      applySelection();
+    }
     const robotState = state?.robot?.state;
     const rows = state?.servos?.items || [];
     directions = new Map(rows.filter((row) => [-1, 1].includes(row.model_direction)).map((row) => [Number(row.id), row.model_direction]));
@@ -243,7 +251,7 @@ export function createDuck(canvas, opts = {}) {
       directPose = null;
       const ticks = ticksFromState(state);
       if (ticks) currentPose = ticks;
-      renderer?.setJoints(modelJointsFromTicks(currentPose, directions));
+      renderer?.setJoints(modelJointsFromTicks(currentPose, directions, mirrored));
       source = ticks ? (directions.size === JOINTS.length ? '舵机反馈（robotd 逐关节方向）' : '舵机刻度示意（方向未确认，非标定位姿）') : '中位姿态（非实时）';
       if (state?.robot?.telemetry?.fresh === false) source = '高频反馈不可用 · ' + source;
     }
@@ -268,7 +276,7 @@ export function createDuck(canvas, opts = {}) {
     if (!renderer?.ready) return null;
     const name = renderer.pick(clientX, clientY);
     const id = name ? JOINT_ID_BY_MODEL_NAME[name] : null;
-    return id == null ? null : id;
+    return id == null ? null : mirrorLegId(id, mirrored);
   }
 
   const api = {

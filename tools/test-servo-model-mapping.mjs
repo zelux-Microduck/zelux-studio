@@ -6,7 +6,8 @@ const model = readFileSync(new URL('../duck3d.js', import.meta.url), 'utf8');
 const names = model.slice(model.indexOf('export const JOINT_NAMES'), model.indexOf('const VIEWS')).replace('export const JOINT_NAMES', 'const MODEL_JOINT_NAMES');
 const code = raw.slice(raw.indexOf('export const JOINTS'), raw.indexOf('function gravityFrom')).replaceAll('export ', '');
 const ctx = vm.createContext({});
-vm.runInContext(names + code, ctx);
+const mapping = readFileSync(new URL('../js/servo-mapping.js', import.meta.url), 'utf8').replaceAll('export ', '');
+vm.runInContext(mapping + names + code, ctx);
 const joints = Array.from({length: 15}, (_, index) => index / 10);
 assert.deepEqual(Array.from(ctx.mapRobotJointValues(joints)), joints, 'robotd and CAD are both left/head/right order');
 assert.equal(ctx.rad(2048), 0);
@@ -20,4 +21,13 @@ assert.equal(negative[5], -positive[5], 'neck pitch uses robotd model_direction'
 assert.equal(negative[6], -positive[6], 'head pitch uses robotd model_direction');
 const authoritative = Array.from(ctx.mapRobotJointValues(joints));
 assert.deepEqual(authoritative, joints, 'already-converted robotd joints must not receive a second inversion');
+const legTicks = Array(15).fill(2048);
+legTicks[0] = 2200; // physical ID 10
+legTicks[5] = 2400; // physical ID 20
+const normalLegs = ctx.modelJointsFromTicks(legTicks, new Map([[10, -1], [20, 1]]), false);
+const mirroredLegs = ctx.modelJointsFromTicks(legTicks, new Map([[10, -1], [20, 1]]), true);
+assert.equal(mirroredLegs[0], normalLegs[10], 'left model leg follows physical ID 10 after mirror');
+assert.equal(mirroredLegs[10], normalLegs[0], 'right model leg follows physical ID 20');
+assert.equal(mirroredLegs[5], normalLegs[5], 'head does not swap');
+assert.deepEqual(Array.from(ctx.mapRobotJointValues(joints)), joints, 'logical telemetry must not be mirrored twice');
 console.log('PASS: robotd array order and direction-neutral raw tick conversion');

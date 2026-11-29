@@ -36,12 +36,19 @@ let ctxRef = null;
 let el = {};
 let seq = 0;
 let timer = 0;
+let leaseGeneration = null;
+let drivePending = false;
+let lifecycleEpoch = 0;
 const activeSticks = new Set();
 const axes = { lx: 0, ly: 0, rx: 0, ry: 0 };
 
 export function page(ctx) {
+  lifecycleEpoch += 1;
   ctxRef = ctx;
   seq = 0;
+  leaseGeneration = null;
+  drivePending = false;
+  axisBox.map = {};
   activeSticks.clear();
   axes.lx = 0; axes.ly = 0; axes.rx = 0; axes.ry = 0;
 
@@ -51,6 +58,7 @@ export function page(ctx) {
   const battText = h('span.kv-v', {}, DASH);
   const sourceText = h('span.kv-v', {}, DASH);
   const hintText = h('div.hint-line', {});
+  const inputText = h('div.hint-line.mono', {});
   const candBox = h('div.stack-8', {});
 
   const scanBtn = btn('重新扫描', { icon: 'refresh', onClick: () => scan() });
@@ -64,7 +72,7 @@ export function page(ctx) {
       h('div.kv', {}, h('span.kv-k', '电量'), battText),
       h('div.kv', {}, h('span.kv-k', '接收序号'), h('span.kv-v.mono', { id: 'pad-seq' }, DASH))),
     h('div.row', { style: { marginTop: '10px' } }, scanBtn, pairBtn),
-    hintText, candBox);
+    hintText, inputText, candBox);
 
   /* ---------------- SVG 手柄 ---------------- */
   const NS = 'http://www.w3.org/2000/svg';
@@ -156,10 +164,10 @@ export function page(ctx) {
     h('div.row', { style: { marginTop: '10px', flexWrap: 'wrap' } },
       h('span.hint-line.grow', {}, '先启用驾驶，再推摇杆；Options 是急停卸力。IMU、策略或维护状态异常时不能启用。'),
       btn('启用驾驶', { size: 'sm', kind: 'primary', onClick: () => drive(true) }),
-      btn('松开油门', { size: 'sm', kind: 'warn', onClick: () => drive(false) })));
+      btn('退出驾驶', { size: 'sm', kind: 'warn', onClick: () => drive(false) })));
 
   el = {
-    connChip, nameText, battText, sourceText, hintText, candBox, scanBtn, pairBtn,
+    connChip, nameText, battText, sourceText, hintText, inputText, candBox, scanBtn, pairBtn,
     gamepad, knobL, knobR, seqNode: null, axis: {},
   };
 
@@ -201,14 +209,17 @@ function axisBox(key, label) {
 export function mount(ctx) {
   ctxRef = ctx;
   axes.lx = axes.ly = axes.rx = axes.ry = 0;
-  axisBox.map = {};
   unsub = ctx.store.subscribe(() => paint(ctx));
   buildBindings(ctx);
   paint(ctx);
-  startStream();
+  window.addEventListener('blur', suspendDriving);
+  document.addEventListener('visibilitychange', visibilityChanged);
 }
 
 export function unmount() {
+  lifecycleEpoch += 1;
+  window.removeEventListener('blur', suspendDriving);
+  document.removeEventListener('visibilitychange', visibilityChanged);
   activeSticks.clear();
   axes.lx = axes.ly = axes.rx = axes.ry = 0;
   stopStream(true);
@@ -229,7 +240,13 @@ function paint(ctx) {
 
   el.connChip.replaceChildren(
     chip(pad.connected ? '实体已连接' : pad.virtual ? '虚拟手柄在用' : '没有手柄', pad.connected ? 'ok' : pad.virtual ? 'info' : 'warn'),
-    pad.armed ? chip('已进入驾驶', 'ok') : chip('未武装'),
+    pad.drive_state === 'ready' ? (st.robot?.telemetry?.fresh === true
+      && st.robot?.state?.policy && st.robot.state.policy !== 'held'
+      && st.robot.state.safety?.limp === false
+      ? chip('策略运行中', 'ok') : chip('驾驶已请求，实时策略未确认', 'warn'))
+      : pad.drive_state === 'enabling' ? chip('正在确认驾驶…', 'warn')
+        : pad.drive_state === 'fault' ? chip('驾驶故障', 'danger')
+          : pad.armed ? chip('输入已武装') : chip('驾驶未启用'),
     pad.mode ? chip(`模式 ${pad.mode}`) : null,
     pad.dropped ? chip(`丢弃 ${pad.dropped} 包`, 'warn') : null,
   );
@@ -239,7 +256,7 @@ function paint(ctx) {
     : pad.source === 'virtual' ? '网页虚拟'
       : DASH;
   el.battText.textContent = pad.battery == null ? '—（joydev 不上报电量）' : fmt.pct(pad.battery);
-  el.hintText.textContent = pad.note || pad.hint || (online ? '先点击启用驾驶；Options 是急停' : '连接断了');
+  el.hintText.textContent = pad.note || pad.hint || (online ? '松开摇杆只会停车；退出驾驶会关闭策略。Options 是卸力急停。' : '连接断了');
 
   el.scanBtn.disabled = !online;
   el.pairBtn.disabled = !online;
@@ -267,8 +284,23 @@ function paint(ctx) {
 
   // 速度
   const sp = pad.speed || {};
+  el.inputText.textContent = motionText(pad, st.robot);
   const spNode = el.gamepad?.parentElement?.querySelector('.stick-read');
   if (spNode) spNode.title = `vx ${fmt.f2(sp.vx)} m/s · wz ${fmt.f2(sp.wz)} rad/s`;
+}
+
+// Pure presentation: missing/stale telemetry is unknown, never a measured zero velocity.
+export function motionText(pad = {}, robot = {}) {
+  const vector = values => Array.isArray(values) && values.length === 3
+    && values.every(v => typeof v === 'number' && Number.isFinite(v))
+    ? values.map(v => v.toFixed(2)).join(' / ') : '未知';
+  const speed = pad.speed || {};
+  const move = robot?.telemetry?.fresh === true ? robot.state?.move : null;
+  const limits = Array.isArray(move?.limited_by) ? move.limited_by.join('、') : '';
+  return `Agent 转发目标：${vector([speed.vx, speed.vy, speed.wz])}`
+    + ` · robotd 请求：${vector(move?.requested)} · 实际采用：${vector(move?.applied)}`
+    + ` · 限制：${move ? (limits || '无已报告限制') : '反馈缺失或过期'}`
+    + ` · 控制者：${pad.drive_owner || '未知/未接管'}（前两项 m/s，第三项 rad/s；均非实测速度）`;
 }
 
 /* ---------------------------------------------------------------- 摇杆 */
@@ -356,9 +388,14 @@ export function shape(v) {
 }
 
 function sendSticks() {
-  if (!ctxRef || !ctxRef.link.online) return;
+  if (!ctxRef || !ctxRef.link.online || document.hidden || !document.hasFocus()) return;
+  // Agent retains its replay watermark across page mounts and browser reloads.
+  const watermark = ctxRef.state()?.pad?.seq;
+  if (Number.isSafeInteger(watermark)) seq = Math.max(seq, watermark);
   seq += 1;
-  ctxRef.cmd('pad.sticks', {
+  const ctx = ctxRef;
+  const requestEpoch = lifecycleEpoch;
+  ctx.cmd('pad.sticks', {
     op: 'sticks',
     seq,
     lx: round3(axes.lx),
@@ -366,6 +403,14 @@ function sendSticks() {
     rx: round3(axes.rx),
     ry: round3(axes.ry),
     mode: 'drive',
+    lease_generation: leaseGeneration,
+  }).then((out) => {
+    if (ctxRef !== ctx || requestEpoch !== lifecycleEpoch) return;
+    if (Number.isSafeInteger(out?.seq)) seq = Math.max(seq, out.seq);
+    if (out?.accepted === false && activeSticks.size && el.hintText) {
+      el.hintText.textContent = out.reason || (out.dropped
+        ? '正在同步摇杆序号，请松开后重试' : '摇杆输入未被接受');
+    }
   }).catch(() => {});
 }
 
@@ -380,13 +425,35 @@ function stopStream(sendStop) {
   timer = 0;
   if (sendStop && ctxRef && ctxRef.link.online) {
     // Leaving the page revokes driving, not just the current velocity.
-    ctxRef.cmd('pad.op', { op: 'drive', on: false }).catch(() => {});
+    if (Number.isSafeInteger(leaseGeneration)) {
+      ctxRef.cmd('pad.op', { op: 'drive', on: false, lease_generation: leaseGeneration }).catch(() => {});
+    }
   }
+}
+
+function visibilityChanged() {
+  if (document.hidden) suspendDriving();
+}
+
+function suspendDriving() {
+  lifecycleEpoch += 1;
+  drivePending = false;
+  activeSticks.clear();
+  axes.lx = axes.ly = axes.rx = axes.ry = 0;
+  for (const [knob, cx, cy] of [[el.knobL, 182, 176], [el.knobR, 310, 238]]) {
+    knob?.classList.remove('is-live');
+    knob?.setAttribute('cx', cx);
+    knob?.setAttribute('cy', cy);
+  }
+  stopStream(true);
+  leaseGeneration = null;
 }
 
 function stopStickInput() {
   sendSticks();
-  if (ctxRef?.link.online) ctxRef.cmd('pad.stop', {}).catch(() => {});
+  if (ctxRef?.link.online && Number.isSafeInteger(leaseGeneration)) {
+    ctxRef.cmd('pad.stop', { lease_generation: leaseGeneration }).catch(() => {});
+  }
 }
 
 function round3(v) {
@@ -415,8 +482,52 @@ async function tapKey(key, node) {
 }
 
 function drive(on) {
-  if (!ctxRef) return;
-  ctxRef.run('pad.op', { op: 'drive', on }).catch(() => {});
+  if (!ctxRef || drivePending || (!on && !Number.isSafeInteger(leaseGeneration))) return;
+  const ctx = ctxRef;
+  const requestEpoch = ++lifecycleEpoch;
+  drivePending = true;
+  const request = { op: 'drive', on };
+  if (!on) request.lease_generation = leaseGeneration;
+  ctx.run('pad.op', request).then((result) => {
+    // A response belongs to its original mount/request, never the current page.
+    if (ctxRef !== ctx || requestEpoch !== lifecycleEpoch) {
+      if (on && Number.isSafeInteger(result?.lease_generation) && ctx.link.online) {
+        ctx.cmd('pad.op', { op: 'drive', on: false, lease_generation: result.lease_generation }).catch(() => {});
+      }
+      return;
+    }
+    if (on && result?.drive_state !== 'ready') {
+      toast('robotd 尚未确认驾驶就绪，摇杆不会开始发送速度', 'warn');
+      return;
+    }
+    if (!on) {
+      leaseGeneration = null;
+      stopStream(false);
+      return;
+    }
+    if (!Number.isSafeInteger(result?.lease_generation)) {
+      toast('设备未返回有效的驾驶会话，摇杆保持关闭', 'warn');
+      return;
+    }
+    leaseGeneration = result.lease_generation;
+    // Input made while confirmation was pending is not a queued movement command.
+    activeSticks.clear();
+    axes.lx = axes.ly = axes.rx = axes.ry = 0;
+    if (ctxRef === ctx && requestEpoch === lifecycleEpoch && !document.hidden && document.hasFocus()) startStream();
+    else if (ctx.link.online) {
+      ctx.cmd('pad.op', { op: 'drive', on: false, lease_generation: leaseGeneration }).catch(() => {});
+      leaseGeneration = null;
+    }
+  }).catch((err) => {
+    if (ctxRef !== ctx || requestEpoch !== lifecycleEpoch) return;
+    if (on) {
+      leaseGeneration = null;
+      stopStream(false);
+    }
+    toast(err?.message || String(err), 'error');
+  }).finally(() => {
+    if (ctxRef === ctx && requestEpoch === lifecycleEpoch) drivePending = false;
+  });
 }
 
 /* ---------------------------------------------------------------- 扫描/配对 */

@@ -5,6 +5,7 @@ import {
   h, icon, btn, card, chip, fmt, get, DASH, selectEl, toast, toastError,
 } from '../ui.js';
 import { createDuck, JOINTS } from '../duck2d.js';
+import { mirrorLegId, legIdsMirrored } from '../servo-mapping.js';
 
 const GROUPS = [
   { name: '右腿', ids: [10, 11, 12, 13, 14] },
@@ -92,13 +93,16 @@ export function page(ctx) {
   const scroll = h('div.srv-scroll', {}, board);
 
   const takeover = h('div.takeover');
-  const directionApplyBtn = btn('应用软件方向', { disabled: !ctx.link?.online, onClick: () => applySavedDirections(ctx) });
+  const directionApplyBtn = btn('应用软件配置', { disabled: !ctx.link?.online, onClick: () => applySavedDirections(ctx) });
+  const mirrorBtn = btn('镜像左右腿 ID', { disabled: !ctx.link?.online, onClick: () => mirrorLegs(ctx) });
+  const mappingDesc = h('div.page-desc', '正在读取左右腿映射…');
   const header = h('div.row-between', {},
     h('div', {},
       h('h1.page-title', '舵机'),
-      h('div.page-desc', '15 颗 · 右腿 10–14 / 左腿 20–24 / 头颈 30–34。点行展开详情，点左边关节也能展开。')),
+      mappingDesc),
     h('div.page-head-actions', {},
       directionApplyBtn,
+      mirrorBtn,
       btn('读取全部', { icon: 'refresh', onClick: () => readAll() }),
       btn('回总控', { onClick: () => ctx.go('/') })));
 
@@ -115,7 +119,7 @@ export function page(ctx) {
         h('div.hint-line', { style: { marginTop: '8px' } },
           '先打开该舵机的“保持”开关，再拖动位置滑块；“中位”会把当前物理位置写成 2048，请先扶稳机构。'))));
 
-  el = { canvas, viewSeg, board, takeover, actCard, poseSelect, scroll, centerAllBtn, centerUndoBtn, directionApplyBtn };
+  el = { canvas, viewSeg, board, takeover, actCard, poseSelect, scroll, centerAllBtn, centerUndoBtn, directionApplyBtn, mirrorBtn, mappingDesc };
   duck = createDuck(canvas, { mode: 'side', fill: 0.76 });
   duck.onPick = (id) => focusJoint(id, false);
 
@@ -162,6 +166,10 @@ function paint(ctx) {
   const online = ctx.link.online;
   const items = get(st, 'servos.items', []) || [];
   const draft = get(st, 'servos.draft', {}) || {};
+  const mirrored = legIdsMirrored(st);
+  el.mappingDesc.textContent = `15 颗 · 左腿 ${mirrored ? '10–14' : '20–24'} / 右腿 ${mirrored ? '20–24' : '10–14'} / 头颈 30–34。软件映射不改变硬件 ID。`;
+  el.mirrorBtn.textContent = mirrored ? '恢复左右腿 ID' : '镜像左右腿 ID';
+  el.mirrorBtn.disabled = !online || directionRestarting;
 
   paintTakeover(ctx, sess, online, draft);
 
@@ -170,7 +178,7 @@ function paint(ctx) {
   duck?.setHighlight(expanded);
 
   // 表：只在数据形状变了（在线数/id 列表）时重建，其余只改数值
-  const key = `${items.map((item) => item.id).join(",")}|${sess ? 1 : 0}`;
+  const key = `${items.map((item) => item.id).join(",")}|${sess ? 1 : 0}|${mirrored}`;
   if (key !== lastItemsKey) {
     lastItemsKey = key;
     buildTable(ctx, items);
@@ -270,19 +278,21 @@ function buildTable(ctx, items) {
   const byId = new Map(items.map((it) => [Number(it.id), it]));
   el.board.replaceChildren();
   for (const g of GROUPS) {
+    const ids = g.ids.map(id => mirrorLegId(id, legIdsMirrored(ctx.state())));
     const cards = h('div.srv-card-grid');
-    for (const id of g.ids) cards.append(servoCard(ctx, id, byId.get(id) || null));
+    for (const id of ids) cards.append(servoCard(ctx, id, byId.get(id) || null));
     el.board.append(h('section.srv-group-card', {},
-      h('div.srv-group-title', {}, h('span', g.name), h('span.ids', `${g.ids.join(' · ')} 号舵机`)), cards));
+      h('div.srv-group-title', {}, h('span', g.name), h('span.ids', `${ids.join(' · ')} 号舵机`)), cards));
   }
 }
 
 function servoCard(ctx, id, it) {
+  const logicalId = mirrorLegId(id, legIdsMirrored(ctx.state()));
   const card = h('article.srv-card', { dataset: { id: String(id) } },
     h('div.srv-card-top', {},
       h('div', {},
-        h('div.srv-card-name', {}, h('span.srv-card-id', `#${id}`), h('span', NAME_CN[id] || '—')),
-        h('div.srv-card-key', {}, JOINTS.find((j) => j.id === id)?.key || '')),
+        h('div.srv-card-name', {}, h('span.srv-card-id', `#${id}`), h('span', NAME_CN[logicalId] || '—')),
+        h('div.srv-card-key', {}, JOINTS.find((j) => j.id === logicalId)?.key || '')),
       h('div.srv-card-reading', {},
         h('span.label', '当前位置'), h('span.pos', it ? fmt.int(it.pos) : DASH))),
     servoSlider(id, it),
@@ -326,7 +336,7 @@ async function configureDirection(ctx, id) {
       h('option', { value: '1' }, '正向（+1）'), h('option', { value: '-1' }, '反向（−1）'));
     direction.value = String(status.saved[index]);
     const ok = await ctx.confirm({
-      title: id + ' 号 · ' + (NAME_CN[id] || '') + '软件方向',
+      title: id + ' 号 · ' + (NAME_CN[mirrorLegId(id, legIdsMirrored(ctx.state()))] || '') + '软件方向',
       body: h('div.stack-8', {},
         h('div', {}, '当前生效：' + label(status.runtime[index]) + '；已保存：' + label(status.saved[index])),
         h('label', {}, '软件方向 ', direction),
@@ -349,23 +359,83 @@ async function applySavedDirections(ctx) {
     if (status?.schema !== 'zelux.servo-directions/v1' || !status.pending_restart) {
       toast('没有待应用的软件方向配置；可在各舵机卡片点击“配置方向”', 'warn'); return;
     }
-    await restartDirections(ctx, status.saved);
+    await restartDirections(ctx, status.saved, status.leg_mapping?.saved);
   } catch (error) { toastError(error); }
 }
 
-async function restartDirections(ctx, expected) {
+async function restartDirections(ctx, expected, expectedMapping) {
   if (directionRestarting) return;
   directionRestarting = true;
   try {
     const ok = await ctx.confirm({
-      title: '重启 robotd 应用软件方向',
+      title: '重启 robotd 应用软件配置',
       body: h('div', {}, '请固定支撑机器人并停止运动。将退出舵机维护（如有），然后请求安全重启 robotd。重启可能改变保持状态；启动后的控制和三维反馈将使用新方向。'),
       okText: '退出维护并请求重启', danger: true,
     });
     if (!ok) return;
     if (session(ctx)) await ctx.run('servo.bus', { op: 'release' });
-    await ctx.run('servo.direction', { action: 'restart', expected, confirmed: true }, { timeout: 8000 });
+    await ctx.run('servo.direction', { action: 'restart', expected, confirmed: true,
+      ...(typeof expectedMapping === 'boolean' ? { expected_leg_ids_mirrored: expectedMapping } : {}),
+    }, { timeout: 8000 });
     toast('已请求重启 robotd；等待连接恢复后重新打开“配置方向”核对生效状态', 'ok');
+  } catch (error) { toastError(error); }
+  finally { directionRestarting = false; }
+}
+
+async function mirrorLegs(ctx) {
+  if (directionRestarting) return;
+  directionRestarting = true;
+  try {
+    const status = await ctx.cmd('servo.direction', { action: 'status' }, { timeout: 8000 });
+    const mapping = status?.leg_mapping;
+    if (typeof mapping?.runtime !== 'boolean' || typeof mapping?.saved !== 'boolean'
+        || !Array.isArray(status.saved) || status.saved.length !== 15 || !status.instance_id) {
+      toast('robotd 尚不支持整条软件的左右腿映射，请先更新配套程序', 'warn'); return;
+    }
+    if (status.pending_restart) {
+      toast('已有待应用的软件配置，请先核对并应用，再镜像左右腿', 'warn'); return;
+    }
+    const target = !mapping.runtime;
+    const ok = await ctx.confirm({
+      title: target ? '镜像左右腿 ID 映射' : '恢复默认左右腿 ID 映射',
+      body: h('div.stack-8', {},
+        h('div', {}, `切换后：左腿 ${target ? '10–14' : '20–24'}，右腿 ${target ? '20–24' : '10–14'}；头颈不变。`),
+        h('div.note', {}, '将影响初始化、策略行走、调试姿势与三维显示。不会改硬件 ID，也不会交换物理舵机的中位备份、限位或方向。'),
+        h('div', {}, '请先固定支撑机器人并准备现场急停。确认后将交还维护总线、退出驾驶并卸力，待确认后保存配置并安全重启 robotd。重启后需重新初始化，不会自动驾驶。')),
+      okText: '卸力并切换映射', danger: true,
+    });
+    if (!ok || pageCtx !== ctx) return;
+    sliderGeneration += 1;
+    sliderQueue.clear();
+    if (session(ctx)) await ctx.run('servo.bus', { op: 'release' });
+    await ctx.run('relax', {}, { timeout: 8000 });
+    let safe = false;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      if (pageCtx !== ctx) return;
+      const current = await ctx.cmd('servo.direction', { action: 'status' }, { timeout: 8000 });
+      if (current.instance_id !== status.instance_id) throw new Error('robotd 已重启，请刷新后重新确认映射');
+      if (current.mapping_change_safe === true) { safe = true; break; }
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    if (!safe) throw new Error('尚未确认全部卸力和退出驾驶，未保存映射；请检查状态后重试');
+    await ctx.run('servo.direction', { action: 'mirror_legs', mirrored: target,
+      expected_mirrored: mapping.saved, expected: status.saved, confirmed: true }, { timeout: 8000 });
+    if (pageCtx !== ctx) return;
+    await ctx.run('servo.direction', { action: 'restart', expected: status.saved,
+      expected_leg_ids_mirrored: target, confirmed: true }, { timeout: 8000 });
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      if (pageCtx !== ctx) return;
+      await new Promise(resolve => setTimeout(resolve, 300));
+      try {
+        const current = await ctx.cmd('servo.direction', { action: 'status' }, { timeout: 3000 });
+        if (current.instance_id !== status.instance_id && current.leg_mapping?.runtime === target
+            && current.pending_restart === false) {
+          toast('已确认新进程加载左右腿映射；保持卸力，请核对关节后重新初始化', 'ok');
+          return;
+        }
+      } catch { /* Restart temporarily removes the socket; success requires a new process. */ }
+    }
+    toast('已提交映射切换，但尚未确认新进程生效。请刷新核对，不要重复切换或启动驾驶', 'warn');
   } catch (error) { toastError(error); }
   finally { directionRestarting = false; }
 }

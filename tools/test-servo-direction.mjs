@@ -10,12 +10,14 @@ const all = node => [node, ...(node.children || []).flatMap(all)];
 const h = (tag, attrs, ...children) => ({ tag, attrs, children, value: '' });
 const messages = [], errors = [], calls = [];
 const ctx = vm.createContext({ h, btn: (text, opts) => ({ text, opts }), NAME_CN: {},
+  mirrorLegId: id => id, legIdsMirrored: () => false,
   toast: (...args) => messages.push(args), toastError: err => errors.push(err), session: ctx => ctx.inSession });
 vm.runInContext(workflow, ctx);
 const ids = [20, 21, 22, 23, 24, 30, 31, 32, 33, 34, 10, 11, 12, 13, 14];
 let status = { schema: 'zelux.servo-directions/v1', ids, saved: ids.map(() => 1), runtime: ids.map(() => 1), pending_restart: false };
 let confirm = true;
 const page = {
+  state: () => ({}),
   cmd: async (...args) => { calls.push(args); return status; },
   run: async (...args) => { calls.push(args); return { pending_restart: true }; },
   confirm: async opts => {

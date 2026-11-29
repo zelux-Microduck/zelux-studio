@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import { executionText } from '../js/pages/policy-execution-state.js';
+assert.match(executionText(null), /状态未知/);
+assert.match(executionText({profile:'hd1910-walk-v2',state:'fault',fault:'feedback unavailable'}), /feedback unavailable/);
+assert.match(executionText({state:'holding'}), /策略未启用/);
+assert.match(executionText({state:'fault',fault:'initialization failed'}), /确认力矩状态/);
+assert.doesNotMatch(executionText({state:'fault'}), /策略已停止/);
+assert.doesNotMatch(executionText({state:'policy'}), /已通过|验收成功/);
+assert.match(executionText({driver:{armed:true,restore_pending:true,speed_steps_per_count:50}}), /速度倍率 50/);
+assert.match(executionText({driver:{armed:false}}), /原生参数未应用/);
+console.log('PASS: execution state is descriptive, not a motion approval');
