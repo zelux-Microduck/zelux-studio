@@ -4,6 +4,7 @@
 import {
   h, icon, btn, card, chip, fmt, get, DASH, selectEl, toast,
 } from '../ui.js';
+import { bindPadButtons } from '../pad-buttons.js';
 
 const STICK_MS = 100;
 const DEADZONE = 0.08;
@@ -28,7 +29,7 @@ const BIND_KEYS = [
   ['a', '×'], ['b', '○'], ['x', '□'], ['y', '△'],
   ['lb', 'L1'], ['rb', 'R1'], ['l3', 'L3'], ['r3', 'R3'],
   ['dpad_up', '十字上'], ['dpad_down', '十字下'], ['dpad_left', '十字左'], ['dpad_right', '十字右'],
-  ['select', 'Create'], ['start', 'Options'],
+  ['select', 'Create'], ['start', 'Start（仅实体手柄绑定）'],
 ];
 
 let unsub = null;
@@ -38,16 +39,20 @@ let seq = 0;
 let timer = 0;
 let leaseGeneration = null;
 let drivePending = false;
+let initPending = false;
 let lifecycleEpoch = 0;
+let keyControls = null;
 const activeSticks = new Set();
 const axes = { lx: 0, ly: 0, rx: 0, ry: 0 };
 
 export function page(ctx) {
+  keyControls?.dispose();
   lifecycleEpoch += 1;
   ctxRef = ctx;
   seq = 0;
   leaseGeneration = null;
   drivePending = false;
+  initPending = false;
   axisBox.map = {};
   activeSticks.clear();
   axes.lx = 0; axes.ly = 0; axes.rx = 0; axes.ry = 0;
@@ -154,7 +159,7 @@ export function page(ctx) {
   add(mk('rect', { class: 'center-key', x: 236, y: 127, width: 30, height: 15, rx: 7, 'data-key': 'select' }));
   add(mk('rect', { class: 'center-key', x: 294, y: 127, width: 30, height: 15, rx: 7, 'data-key': 'start' }));
   add(mk('text', { class: 'tiny-label', x: 251, y: 138, 'text-anchor': 'middle' })).textContent = 'CREATE';
-  add(mk('text', { class: 'tiny-label', x: 309, y: 138, 'text-anchor': 'middle' })).textContent = 'OPTIONS';
+  add(mk('text', { class: 'tiny-label', x: 309, y: 138, 'text-anchor': 'middle' })).textContent = 'START';
   add(mk('text', { class: 'touch-label', x: 280, y: 93, 'text-anchor': 'middle' })).textContent = 'DUALSENSE STYLE';
 
   const padCard = card({ title: '网页虚拟手柄', sub: '拖摇杆 = 推摇杆；松手立刻停车' },
@@ -162,9 +167,10 @@ export function page(ctx) {
     h('div.stick-read', {},
       axisBox('lx', '左右'), axisBox('ly', '前后'), axisBox('rx', '转向'), axisBox('ry', '备用')),
     h('div.row', { style: { marginTop: '10px', flexWrap: 'wrap' } },
-      h('span.hint-line.grow', {}, '先启用驾驶，再推摇杆；Options 是急停卸力。IMU、策略或维护状态异常时不能启用。'),
-      btn('启用驾驶', { size: 'sm', kind: 'primary', onClick: () => drive(true) }),
-      btn('退出驾驶', { size: 'sm', kind: 'warn', onClick: () => drive(false) })));
+      h('span.hint-line.grow', {}, '先按 Start 或「站起来」初始化，站稳后点「开始走」。松手停车；「停下（站好）」关闭策略、不卸力。离开页面自动释放遥控。'),
+      btn('站起来', { size: 'sm', onClick: () => tapKey('start') }),
+      btn('开始走', { size: 'sm', kind: 'primary', onClick: () => walk(true) }),
+      btn('停下（站好）', { size: 'sm', kind: 'warn', onClick: () => walk(false) })));
 
   el = {
     connChip, nameText, battText, sourceText, hintText, inputText, candBox, scanBtn, pairBtn,
@@ -173,12 +179,10 @@ export function page(ctx) {
 
   bindStick(gamepad, knobL, 'l');
   bindStick(gamepad, knobR, 'r');
-  gamepad.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-key]');
-    if (!t) return;
-    const key = t.dataset.key;
-    tapKey(key, t);
-  });
+  keyControls = bindPadButtons(gamepad, (key, down) => {
+    if (key === 'start') return down ? tapKey(key, gamepad.querySelector('[data-key="start"]')) : undefined;
+    return ctx.run('pad.op', { op: 'key', key, down });
+  }, () => ctxRef === ctx && ctx.link.online && !document.hidden && document.hasFocus());
 
   const bindCard = card({ title: '按键绑定', sub: '绑到动作槽，不是绑到代码' }, h('div.bind-list'));
 
@@ -186,7 +190,7 @@ export function page(ctx) {
     h('div.page-head', {},
       h('div', {},
         h('h1.page-title', '手柄'),
-        h('div.page-desc', '网页虚拟手柄采用 DualSense 风格布局；×/○/□/△、L1/R1、Create/Options 均可点按，Options 仍是急停。')), 
+        h('div.page-desc', 'Start / 站起来初始化；开始走启用策略，停下关闭策略。网页控制权自动管理，离开页面只停车并释放控制权。顶栏卸力仍是急停。')),
       h('div.page-head-actions', {},
         btn('去总控', { onClick: () => ctx.go('/') }))),
     h('div.pad-layout', {},
@@ -217,6 +221,8 @@ export function mount(ctx) {
 }
 
 export function unmount() {
+  keyControls?.dispose();
+  keyControls = null;
   lifecycleEpoch += 1;
   window.removeEventListener('blur', suspendDriving);
   document.removeEventListener('visibilitychange', visibilityChanged);
@@ -240,13 +246,13 @@ function paint(ctx) {
 
   el.connChip.replaceChildren(
     chip(pad.connected ? '实体已连接' : pad.virtual ? '虚拟手柄在用' : '没有手柄', pad.connected ? 'ok' : pad.virtual ? 'info' : 'warn'),
-    pad.drive_state === 'ready' ? (st.robot?.telemetry?.fresh === true
-      && st.robot?.state?.policy && st.robot.state.policy !== 'held'
-      && st.robot.state.safety?.limp === false
-      ? chip('策略运行中', 'ok') : chip('驾驶已请求，实时策略未确认', 'warn'))
-      : pad.drive_state === 'enabling' ? chip('正在确认驾驶…', 'warn')
-        : pad.drive_state === 'fault' ? chip('驾驶故障', 'danger')
-          : pad.armed ? chip('输入已武装') : chip('驾驶未启用'),
+    chip(pad.drive_owner === 'web' ? '网页已接管' : '网页未接管', pad.drive_owner === 'web' ? 'info' : 'warn'),
+    st.robot?.telemetry?.fresh !== true ? chip('策略状态未知', 'warn')
+      : st.robot?.state?.policy && st.robot.state.policy !== 'held' && st.robot.state.safety?.limp === false
+        ? chip('策略运行中', 'ok') : chip('策略未运行'),
+    pad.drive_state === 'enabling' ? chip('正在确认策略…', 'warn')
+      : pad.drive_state === 'fault' ? chip('策略操作未确认', 'danger')
+        : chip(pad.armed ? '摇杆输入已启用' : '摇杆输入未启用'),
     pad.mode ? chip(`模式 ${pad.mode}`) : null,
     pad.dropped ? chip(`丢弃 ${pad.dropped} 包`, 'warn') : null,
   );
@@ -256,7 +262,7 @@ function paint(ctx) {
     : pad.source === 'virtual' ? '网页虚拟'
       : DASH;
   el.battText.textContent = pad.battery == null ? '—（joydev 不上报电量）' : fmt.pct(pad.battery);
-  el.hintText.textContent = pad.note || pad.hint || (online ? '松开摇杆只会停车；退出驾驶会关闭策略。Options 是卸力急停。' : '连接断了');
+  el.hintText.textContent = pad.note || pad.hint || (online ? '松手只停车；停止策略保留控制权；退出遥控只释放控制权，不关闭策略。' : '连接断了');
 
   el.scanBtn.disabled = !online;
   el.pairBtn.disabled = !online;
@@ -380,11 +386,15 @@ function clamp1(v) {
   return Math.max(-1, Math.min(1, Number(v) || 0));
 }
 
-/** 死区 + 指数曲线：和后端 DEADZONE / EXPO 一致，只是显示用 */
+/** Same deadzone and expo as Agent; presentation only. */
 export function shape(v) {
-  const a = Math.abs(v);
-  if (a < DEADZONE) return 0;
-  return Math.sign(v) * Math.pow((a - DEADZONE) / (1 - DEADZONE), EXPO);
+  const value = Number(v);
+  if (!Number.isFinite(value)) return 0;
+  const bounded = Math.max(-1, Math.min(1, value));
+  const magnitude = Math.abs(bounded);
+  if (magnitude <= DEADZONE) return 0;
+  const scaled = (magnitude - DEADZONE) / (1 - DEADZONE);
+  return Math.sign(bounded) * Math.pow(Math.min(1, scaled), EXPO);
 }
 
 function sendSticks() {
@@ -424,9 +434,9 @@ function stopStream(sendStop) {
   clearInterval(timer);
   timer = 0;
   if (sendStop && ctxRef && ctxRef.link.online) {
-    // Leaving the page revokes driving, not just the current velocity.
+    // Leaving releases page ownership and parks; policy shutdown is separate.
     if (Number.isSafeInteger(leaseGeneration)) {
-      ctxRef.cmd('pad.op', { op: 'drive', on: false, lease_generation: leaseGeneration }).catch(() => {});
+      ctxRef.cmd('pad.op', { op: 'control', on: false, lease_generation: leaseGeneration }).catch(() => {});
     }
   }
 }
@@ -436,7 +446,9 @@ function visibilityChanged() {
 }
 
 function suspendDriving() {
+  keyControls?.reset();
   lifecycleEpoch += 1;
+  initPending = false;
   drivePending = false;
   activeSticks.clear();
   axes.lx = axes.ly = axes.rx = axes.ry = 0;
@@ -463,16 +475,29 @@ function round3(v) {
 /* ---------------------------------------------------------------- 按键 */
 async function tapKey(key, node) {
   if (!ctxRef) return;
-  node.classList.add('is-down');
-  setTimeout(() => node.classList.remove('is-down'), 140);
   if (key === 'start') {
-    // Start = 急停，走和顶栏红键同一条路
+    // Virtual Start initializes only; the top bar remains the emergency stop.
+    if (initPending || drivePending) return;
+    if (Number.isSafeInteger(leaseGeneration)) {
+      if (ctxRef.state?.()?.pad?.armed) {
+        toast('请先点「停下（站好）」，再初始化站姿', 'warn');
+        return;
+      }
+      const previousContext = ctxRef;
+      if (!await drive(false) || ctxRef !== previousContext) return;
+    }
+    const ctx = ctxRef;
+    const epoch = lifecycleEpoch;
+    initPending = true;
     try {
-      const data = await ctxRef.cmd('relax', {}, { timeout: 8000 });
-      if (data && data.ok === false) toast(data.error || '卸力没成功', 'error');
-      else toast(data?.state === 'pending' ? (data.note || '已提交急停请求，等待硬件确认') : '已全部卸力', 'ok');
+      const data = await ctx.cmd('pad.op', { op: 'init' }, { timeout: 8000 });
+      if (ctxRef !== ctx || lifecycleEpoch !== epoch) return;
+      if (data?.accepted !== true) toast('初始化请求未确认，请检查设备状态', 'warn');
+      else toast('已接受初始化请求；不代表已经站稳，请等待状态确认后再点「开始走」', 'ok');
     } catch (err) {
-      toast(err.message || String(err), 'error');
+      if (ctxRef === ctx && lifecycleEpoch === epoch) toast(err.message || String(err), 'error');
+    } finally {
+      if (ctxRef === ctx && lifecycleEpoch === epoch) initPending = false;
     }
     return;
   }
@@ -482,28 +507,34 @@ async function tapKey(key, node) {
 }
 
 function drive(on) {
-  if (!ctxRef || drivePending || (!on && !Number.isSafeInteger(leaseGeneration))) return;
+  if (!ctxRef || initPending || drivePending || (!on && !Number.isSafeInteger(leaseGeneration))) return;
   const ctx = ctxRef;
   const requestEpoch = ++lifecycleEpoch;
   drivePending = true;
-  const request = { op: 'drive', on };
-  if (!on) request.lease_generation = leaseGeneration;
-  ctx.run('pad.op', request).then((result) => {
+  const request = { op: 'control', on };
+  if (!on) {
+    request.lease_generation = leaseGeneration;
+    // Stop heartbeats before retiring the lease; keep its token for exit retries.
+    stopStream(false);
+    activeSticks.clear();
+    axes.lx = axes.ly = axes.rx = axes.ry = 0;
+  }
+  return ctx.run('pad.op', request).then((result) => {
     // A response belongs to its original mount/request, never the current page.
     if (ctxRef !== ctx || requestEpoch !== lifecycleEpoch) {
       if (on && Number.isSafeInteger(result?.lease_generation) && ctx.link.online) {
-        ctx.cmd('pad.op', { op: 'drive', on: false, lease_generation: result.lease_generation }).catch(() => {});
+        ctx.cmd('pad.op', { op: 'control', on: false, lease_generation: result.lease_generation }).catch(() => {});
       }
       return;
     }
-    if (on && result?.drive_state !== 'ready') {
-      toast('robotd 尚未确认驾驶就绪，摇杆不会开始发送速度', 'warn');
+    if (on && result?.drive_state !== 'owned') {
+      toast('设备尚未确认网页控制权，摇杆保持关闭', 'warn');
       return;
     }
     if (!on) {
       leaseGeneration = null;
       stopStream(false);
-      return;
+      return true;
     }
     if (!Number.isSafeInteger(result?.lease_generation)) {
       toast('设备未返回有效的驾驶会话，摇杆保持关闭', 'warn');
@@ -513,11 +544,13 @@ function drive(on) {
     // Input made while confirmation was pending is not a queued movement command.
     activeSticks.clear();
     axes.lx = axes.ly = axes.rx = axes.ry = 0;
-    if (ctxRef === ctx && requestEpoch === lifecycleEpoch && !document.hidden && document.hasFocus()) startStream();
-    else if (ctx.link.online) {
-      ctx.cmd('pad.op', { op: 'drive', on: false, lease_generation: leaseGeneration }).catch(() => {});
+    stopStream(false);
+    if (document.hidden || !document.hasFocus()) {
+      if (ctx.link.online) ctx.cmd('pad.op', { op: 'control', on: false, lease_generation: leaseGeneration }).catch(() => {});
       leaseGeneration = null;
+      return false;
     }
+    return true;
   }).catch((err) => {
     if (ctxRef !== ctx || requestEpoch !== lifecycleEpoch) return;
     if (on) {
@@ -527,6 +560,50 @@ function drive(on) {
     toast(err?.message || String(err), 'error');
   }).finally(() => {
     if (ctxRef === ctx && requestEpoch === lifecycleEpoch) drivePending = false;
+  });
+}
+
+async function walk(on) {
+  if (!ctxRef || initPending || drivePending) return;
+  const ctx = ctxRef;
+  if (!Number.isSafeInteger(leaseGeneration)) {
+    // Only an explicit walk/stop action acquires control; opening the page does not.
+    const acquisition = drive(true);
+    const epoch = lifecycleEpoch;
+    if (!await acquisition || ctxRef !== ctx || lifecycleEpoch !== epoch) return;
+  }
+  return setPolicy(on);
+}
+
+function setPolicy(on) {
+  if (!ctxRef || initPending || drivePending) return;
+  if (!Number.isSafeInteger(leaseGeneration)) {
+    toast('请先接管遥控，再启动或停止策略', 'warn');
+    return;
+  }
+  const ctx = ctxRef;
+  const generation = leaseGeneration;
+  const epoch = ++lifecycleEpoch;
+  drivePending = true;
+  stopStream(false);
+  activeSticks.clear();
+  axes.lx = axes.ly = axes.rx = axes.ry = 0;
+  return ctx.run('pad.op', {op: 'policy', on, lease_generation: generation}).then(result => {
+    if (ctxRef !== ctx || lifecycleEpoch !== epoch) {
+      if (ctx.link.online) ctx.cmd('pad.op', {op: 'control', on: false, lease_generation: generation}).catch(() => {});
+      return;
+    }
+    if (document.hidden || !document.hasFocus()) {
+      if (ctx.link.online) ctx.cmd('pad.op', {op: 'control', on: false, lease_generation: generation}).catch(() => {});
+      leaseGeneration = null;
+      return;
+    }
+    if (on && result?.drive_state === 'ready') startStream();
+    else if (on) toast('策略尚未确认就绪，摇杆保持关闭', 'warn');
+  }).catch(err => {
+    if (ctxRef === ctx && lifecycleEpoch === epoch) toast(err?.message || String(err), 'error');
+  }).finally(() => {
+    if (ctxRef === ctx && lifecycleEpoch === epoch) drivePending = false;
   });
 }
 
