@@ -6,12 +6,13 @@ const source = readFileSync(new URL('../js/pages/pad.js', import.meta.url), 'utf
 for (const label of ['启动驾驶', '退出驾驶', '接管遥控', '退出遥控', '启动策略', '停止策略']) {
   assert.ok(!source.includes(`btn('${label}'`), `obsolete manual lifecycle button: ${label}`);
 }
-for (const label of ['站起来', '开始走', '停下（站好）']) assert.ok(source.includes(`btn('${label}'`));
+for (const label of ['站起来', '开始走', '停止行走']) assert.ok(source.includes(`btn('${label}'`));
 
 function fixture() {
   const calls = [];
+  const toasts = [];
   const context = vm.createContext({document: {hidden: false, hasFocus: () => true},
-    toast: () => {}, setInterval: () => 1, clearInterval: () => {}});
+    toast: (...args) => toasts.push(args), setInterval: () => 1, clearInterval: () => {}});
   vm.runInContext(source.replace(/import\s*\{[\s\S]*?\}\s*from\s*'[^']+';/g, '')
     .replace(/export /g, ''), context);
   context.ctx = {link: {online: true}, state: () => ({pad: {seq: 0}}),
@@ -21,7 +22,7 @@ function fixture() {
     }, cmd: async (method, args) => { calls.push(args); return {accepted: true}; }};
   const run = code => vm.runInContext(code, context);
   run('ctxRef = ctx');
-  return {context, calls, run};
+  return {context, calls, run, toasts};
 }
 
 {
@@ -76,4 +77,14 @@ function fixture() {
   assert.equal(calls.at(-1).on, false);
   assert.equal(run('timer'), 0);
 }
-console.log('PASS: walk/stop actions manage page ownership without manual drive buttons');
+{
+  const {context, run, toasts} = fixture();
+  run('leaseGeneration = 7; timer = 1');
+  context.ctx.run = async () => ({drive_state: 'owned', warning: '策略已关闭；仍存在执行故障：feedback unavailable'});
+  await run('walk(false)');
+  assert.match(toasts.at(-1)[0], /策略已关闭.*feedback unavailable/);
+  assert.equal(toasts.at(-1)[1], 'warn', 'residual fault is a warning, not a failed stop');
+  assert.equal(run('timer'), 0);
+  assert.equal(run('leaseGeneration'), 7);
+}
+console.log('PASS: walk/stop actions manage page ownership and preserve residual fault warnings');

@@ -167,10 +167,10 @@ export function page(ctx) {
     h('div.stick-read', {},
       axisBox('lx', '左右'), axisBox('ly', '前后'), axisBox('rx', '转向'), axisBox('ry', '备用')),
     h('div.row', { style: { marginTop: '10px', flexWrap: 'wrap' } },
-      h('span.hint-line.grow', {}, '先按 Start 或「站起来」初始化，站稳后点「开始走」。松手停车；「停下（站好）」关闭策略、不卸力。离开页面自动释放遥控。'),
+      h('span.hint-line.grow', {}, '先按 Start 或「站起来」初始化，站稳后点「开始走」。松手停车；「停止行走」关闭策略，不卸力、不重新回中；姿态保持取决于反馈和执行状态。离开页面自动释放遥控。'),
       btn('站起来', { size: 'sm', onClick: () => tapKey('start') }),
       btn('开始走', { size: 'sm', kind: 'primary', onClick: () => walk(true) }),
-      btn('停下（站好）', { size: 'sm', kind: 'warn', onClick: () => walk(false) })));
+      btn('停止行走', { size: 'sm', kind: 'warn', onClick: () => walk(false) })));
 
   el = {
     connChip, nameText, battText, sourceText, hintText, inputText, candBox, scanBtn, pairBtn,
@@ -480,7 +480,7 @@ async function tapKey(key, node) {
     if (initPending || drivePending) return;
     if (Number.isSafeInteger(leaseGeneration)) {
       if (ctxRef.state?.()?.pad?.armed) {
-        toast('请先点「停下（站好）」，再初始化站姿', 'warn');
+        toast('请先点「停止行走」，再初始化站姿', 'warn');
         return;
       }
       const previousContext = ctxRef;
@@ -600,6 +600,7 @@ function setPolicy(on) {
     }
     if (on && result?.drive_state === 'ready') startStream();
     else if (on) toast('策略尚未确认就绪，摇杆保持关闭', 'warn');
+    else if (result?.warning) toast(result.warning, 'warn');
   }).catch(err => {
     if (ctxRef === ctx && lifecycleEpoch === epoch) toast(err?.message || String(err), 'error');
   }).finally(() => {
