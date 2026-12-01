@@ -87,4 +87,14 @@ function fixture() {
   assert.equal(run('timer'), 0);
   assert.equal(run('leaseGeneration'), 7);
 }
-console.log('PASS: walk/stop actions manage page ownership and preserve residual fault warnings');
+{
+  const {calls, run} = fixture();
+  run('leaseGeneration = 7');
+  await run("tapKey('a')");
+  assert.equal(calls.at(-1).op, 'key');
+  assert.equal(calls.at(-1).key, 'a');
+  assert.equal(calls.at(-1).lease_generation, 7, 'skill keys carry the active page lease');
+  assert.ok(source.includes("{ op: 'key', key, down, lease_generation: leaseGeneration }"),
+    'held pointer keys must carry the same lease as taps');
+}
+console.log('PASS: walk/stop ownership, fault warnings and leased skill keys');

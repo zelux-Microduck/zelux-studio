@@ -12,13 +12,11 @@ const EXPO = 1.6;
 
 const ACTIONS = [
   { value: 'none', label: '（不绑）' },
-  { value: 'walk', label: '走路 walk' },
   { value: 'sitstand', label: '坐下/站起 sitstand' },
   { value: 'ground_pick', label: '地上捡东西' },
   { value: 'kick_left', label: '左脚踢' },
   { value: 'kick_right', label: '右脚踢' },
   { value: 'roulade', label: '前滚翻' },
-  { value: 'stand', label: '站好 stand' },
   { value: 'sit_toggle', label: '坐下/站起（切换）' },
   { value: 'estop', label: '急停（卸力）' },
   { value: 'servo_restart', label: '重启舵机' },
@@ -181,10 +179,10 @@ export function page(ctx) {
   bindStick(gamepad, knobR, 'r');
   keyControls = bindPadButtons(gamepad, (key, down) => {
     if (key === 'start') return down ? tapKey(key, gamepad.querySelector('[data-key="start"]')) : undefined;
-    return ctx.run('pad.op', { op: 'key', key, down });
+    return ctx.run('pad.op', { op: 'key', key, down, lease_generation: leaseGeneration });
   }, () => ctxRef === ctx && ctx.link.online && !document.hidden && document.hasFocus());
 
-  const bindCard = card({ title: '按键绑定', sub: '绑到动作槽，不是绑到代码' }, h('div.bind-list'));
+  const bindCard = card({ title: '按键绑定', sub: '动作需已加载模型并处于开始走状态；长按前滚翻可连续，松开停止续发，由主程序完成动作收尾。缺失模型会明确拒绝。' }, h('div.bind-list'));
 
   const pageEl = h('div.page', {},
     h('div.page-head', {},
@@ -502,7 +500,7 @@ async function tapKey(key, node) {
     return;
   }
   try {
-    await ctxRef.run('pad.op', { op: 'key', key });
+    await ctxRef.run('pad.op', { op: 'key', key, lease_generation: leaseGeneration });
   } catch { /* 已提示 */ }
 }
 
