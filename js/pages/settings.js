@@ -130,7 +130,7 @@ function paint(ctx) {
   el.stagedText.textContent = staged || '没有';
   el.chips.replaceChildren(
     chip(`后端 ${version}`),
-    chip(get(st, 'sys.backend') === 'radxa' ? '真机' : '模拟'),
+    chip(['radxa', 'linux'].includes(get(st, 'sys.backend')) ? '真机' : '模拟'),
     get(st, 'ota.busy') ? chip('升级进行中', 'warn') : null,
     chip(ctx.link.online ? '在线' : '离线', ctx.link.online ? 'ok' : 'danger'),
   );

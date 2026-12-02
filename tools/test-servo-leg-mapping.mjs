@@ -4,13 +4,14 @@ import vm from 'node:vm';
 
 const source = readFileSync(new URL('../js/pages/servos.js', import.meta.url), 'utf8');
 const workflow = source.slice(source.indexOf('const directionJobs'), source.indexOf('function sendSliderGoal'));
-async function scenario({ supported = true, confirmed = true, safe = true, restartFails = false } = {}) {
+async function scenario({ supported = true, confirmed = true, safe = true, restartFails = false, reason = null } = {}) {
   const calls = [], messages = [], errors = [];
   let restarted = false;
   const status = () => supported ? {
     instance_id: restarted ? 'new-process' : 'old-process',
     saved: Array(15).fill(1), pending_restart: false,
     leg_mapping: { saved: restarted, runtime: restarted }, mapping_change_safe: safe,
+    mapping_change_reason: reason,
   } : {};
   const page = {
     confirm: async () => confirmed,
@@ -51,3 +52,8 @@ for (const options of [{ safe: false }, { restartFails: true }]) {
   if (!options.safe && !options.restartFails) assert.ok(!failure.calls.some(([, args]) => args.action === 'mirror_legs'));
 }
 console.log('PASS: full leg mapping capability, cancellation, unload, CAS save, restart confirmation and failure workflow');
+const blocked = await scenario({ safe: false, reason: 'confirmed torque OFF required; relax first' });
+assert.ok(blocked.errors[0].includes('confirmed torque OFF required; relax first'));
+assert.ok(!blocked.calls.some(([, args]) => ['mirror_legs', 'restart'].includes(args.action)));
+const legacy = await scenario({ safe: false });
+assert.ok(legacy.errors[0].includes('robotd 版本'));

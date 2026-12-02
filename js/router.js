@@ -16,6 +16,7 @@ export const ROUTES = [
   { path: '/firmware', title: '固件管理', file: 'firmware', focus: 'firmware', group: '系统', icon: 'bolt' },
   { path: '/microduck', title: 'MicroDuck', file: 'microduck', focus: 'servos', group: '外观', icon: 'duck' },
   { path: '/settings', title: '设置', file: 'settings', focus: null, group: '系统', icon: 'settings' },
+  { path: '/hardware', title: 'HAT 扩展板', file: 'hardware', focus: null, group: '系统', icon: 'settings' },
   { path: '/login', title: '登录', file: 'login', focus: null, group: '', hidden: true, icon: 'lock' },
 
 ];
@@ -23,7 +24,7 @@ export const ROUTES = [
 export const NAV_GROUPS = ['运行', '标定', '感知', '智能', '外观', '系统'];
 
 export const TAB_PATHS = ['/', '/servos', '/pad', '/ai'];
-export const MORE_PATHS = ['/imu', '/camera', '/tof', '/fan', '/train', '/drivers', '/firmware', '/logs', '/microduck', '/settings'];
+export const MORE_PATHS = ['/imu', '/camera', '/tof', '/fan', '/train', '/drivers', '/firmware', '/logs', '/microduck', '/hardware', '/settings'];
 
 export function info(path) {
   const clean = normalize(path);

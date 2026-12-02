@@ -3,6 +3,7 @@
 import {
   h, icon, btn, card, chip, fmt, get, DASH, throttle, toast, svg,
 } from '../ui.js';
+import { createHardwarePanel } from '../hardware-panel.js';
 
 const T_MIN = 30;
 const T_MAX = 90;
@@ -17,16 +18,19 @@ let curve = [[58, 70], [64, 85], [70, 100]];
 let dragging = -1;
 const cardsById = new Map();
 const editorById = new Map();
-const draftById = new Map();
 const pendingSaves = new Set();
-let draftCounter = 0;
-// Setup is an on-demand response, not a field in the streamed device snapshot.
-let pwmSetup = null;
-let setupRequest = 0;
+let interfacePanel = null;
+let hardwareState = null;
 
 export function page(ctx) {
-  pwmSetup = null;
-  setupRequest += 1;
+  interfacePanel?.dispose();
+  hardwareState = null;
+  interfacePanel = createHardwarePanel(ctx, { section: 'fan', onState(hardware, fan) {
+    if (ctxRef !== ctx) return;
+    hardwareState = hardware;
+    if (fan && ctx.store.set) ctx.store.set('st', { ...(ctx.state() || {}), fan });
+    if (el.cardsHost) paint(ctx);
+  } });
   ctxRef = ctx;
   dragging = -1;
 
@@ -56,16 +60,9 @@ export function page(ctx) {
     serverNote,
     h('div.row', { style: { marginTop: '10px' } }, resetCurveBtn));
 
-  const readinessNote = h('div.hint-line', { style: { marginBottom: '10px' } }, '正在检查 PWM 引脚准备状态…');
-  const setupSelect = h('select', { 'aria-label': '待配置 PWM 物理引脚' });
-  const refreshSetupBtn = btn('刷新引脚状态', { size: 'sm', onClick: () => refreshPwmSetup(ctxRef) });
-  const configurePinBtn = btn('预览并配置 PWM 引脚', { size: 'sm', onClick: () => configurePwmPin(ctxRef) });
-  const rollbackPinBtn = btn('回滚未生效配置', { size: 'sm', onClick: () => rollbackPwmPin(ctxRef) });
-  const setupControls = h('div.row', { style: { marginBottom: '10px' } }, setupSelect, configurePinBtn, rollbackPinBtn, refreshSetupBtn);
   const instanceHost = h('div.fan-instance-list', {});
-  const addBtn = btn('添加风扇实例', { kind: 'primary', onClick: addInstance });
-  const pinCard = card({ title: '风扇实例与引脚', sub: '选择主控物理 PWM 引脚；控制器编号由设备端解析' },
-    readinessNote, setupControls, instanceHost, h('div.row', { style: { marginTop: '10px' } }, addBtn),
+  const pinCard = card({ title: '风扇实例', sub: '接线通过 HAT 接口配置；原有实例参数保持不变' },
+    instanceHost,
     h('div.hint-line', { style: { marginTop: '8px' } },
       '删除会停止该风扇并释放服务持有的 PWM/GPIO；请先确认不会影响散热。'));
 
@@ -76,11 +73,10 @@ export function page(ctx) {
         h('div.page-desc', '数量由设备实例配置决定；自动温控和 PWM 控制由设备端风扇服务统一管理。')),
       h('div.page-head-actions', {}, h('span', { id: 'fan-chips' }))),
     cardsHost,
-    h('div.grid-2', {}, modeCard, curveCard), pinCard);
+    h('div.grid-2', {}, modeCard, curveCard), interfacePanel.el, pinCard);
 
-  el = { cardsHost, instanceHost, addBtn, readinessNote, setupSelect, configurePinBtn, rollbackPinBtn, refreshSetupBtn, seg, curveSvg, serverNote, selfTestBtn, resetCurveBtn,
+  el = { cardsHost, instanceHost, seg, curveSvg, serverNote, selfTestBtn, resetCurveBtn,
     chips: pageEl.querySelector('#fan-chips') };
-  setupSelect.addEventListener('change', () => { if (ctxRef) paint(ctxRef); });
   drawCurve();
   return pageEl;
 }
@@ -122,85 +118,14 @@ export function mount(ctx) {
   bindCurveDrag(ctx);
   unsub = ctx.store.subscribe(() => paint(ctx));
   paint(ctx);
-  refreshPwmSetup(ctx);
+  interfacePanel?.refresh();
 }
 
-async function refreshPwmSetup(ctx) {
-  if (!ctx) return;
-  const request = ++setupRequest;
-  try {
-    const result = await ctx.cmd('fan.op', { op: 'pwm_setup_status' });
-    if (ctxRef !== ctx || request !== setupRequest) return;
-    const status = result.pwm_setup || result;
-    if (!status || !Array.isArray(status.mapped_pins) || !status.state) {
-      throw new Error('设备返回的 PWM 引脚状态格式不完整');
-    }
-    pwmSetup = status;
-    paint(ctx);
-  } catch (err) {
-    if (ctxRef === ctx && request === setupRequest) {
-      pwmSetup = { state: 'unavailable', mapped_pins: [],
-        reason: '读取 PWM 引脚状态失败：' + (err.message || err) };
-      paint(ctx);
-      toast(pwmSetup.reason, 'error');
-    }
-  }
-}
-
-function pinStatus(ctx) {
-  return pwmSetup || ctx?.state()?.fan_pins || ctx?.state()?.fan?.pwm_readiness || {};
-}
-
-async function configurePwmPin(ctx) {
-  const pinId = el.setupSelect?.value;
-  if (!ctx || !pinId) { toast('请先选择一个主控物理 PWM 引脚。', 'warn'); return; }
-  const selectedPin = (pinStatus(ctx).mapped_pins || []).find((pin) => pin.id === pinId);
-  if (selectedPin?.state === 'reboot_required') {
-    toast('该引脚配置已写入启动项，请先重启设备，再刷新引脚状态。', 'warn', 7000);
-    return;
-  }
-  if (selectedPin && !['overlay_required', 'runtime_available'].includes(selectedPin.state)) {
-    toast(selectedPin.reason || '当前板卡或系统档案不支持自动配置此引脚。', 'warn', 7000);
-    return;
-  }
-  try {
-    const previewResult = await ctx.cmd('fan.op', { op: 'pwm_setup_preview', pin_id: pinId });
-    const preview = previewResult.preview || {};
-    if (preview.state === 'runtime_available') {
-      toast(preview.reason || '该引脚已经就绪。', 'ok');
-      await refreshPwmSetup(ctx);
-      return;
-    }
-    const details = (preview.diff || '未检测到启动配置差异。') + '\n\n配置会先备份，再启用已校验的设备树 overlay。设备必须重启后才能验证。是否应用？';
-    if (!window.confirm(details)) return;
-    await ctx.run('fan.op', { op: 'pwm_setup_apply', pin_id: pinId, token: preview.token, confirm: true });
-    await refreshPwmSetup(ctx);
-    toast('PWM overlay 配置已保存。请重启设备；重启后刷新引脚状态，通过验证后即可创建实例。', 'warn', 8000);
-  } catch (err) {
-    toast('PWM 引脚配置失败：' + (err.message || err), 'error', 7000);
-  }
-}
-
-async function rollbackPwmPin(ctx) {
-  const pinId = el.setupSelect?.value;
-  const selectedPin = (pinStatus(ctx).mapped_pins || []).find((pin) => pin.id === pinId);
-  if (!ctx || !['reboot_required', 'validation_failed'].includes(selectedPin?.state)) {
-    toast('只有待重启或重启验证失败的配置可以从这里回滚；运行中的引脚不会在线关闭。', 'warn');
-    return;
-  }
-  if (!window.confirm('回滚 ' + selectedPin.label + ' 尚未生效的 PWM overlay 启动配置？\n\n回滚会保留其他启动项，并需要重启；该引脚将不能用于风扇实例。')) return;
-  try {
-    await ctx.run('fan.op', { op: 'pwm_setup_rollback', pin_id: pinId, confirm: true });
-    await refreshPwmSetup(ctx);
-    toast('PWM overlay 已从启动配置中移除，请重启设备完成回滚。', 'warn', 8000);
-  } catch (err) {
-    toast('PWM overlay 回滚失败：' + (err.message || err), 'error', 7000);
-  }
-}
 
 export function unmount() {
-  pwmSetup = null;
-  setupRequest += 1;
+  interfacePanel?.dispose();
+  interfacePanel = null;
+  hardwareState = null;
   if (unsub) unsub();
   unsub = null;
   ctxRef = null;
@@ -208,7 +133,6 @@ export function unmount() {
   dragging = -1;
   editorById.clear();
   pendingSaves.clear();
-  draftById.clear();
 }
 
 /* ---------------------------------------------------------------- 状态 */
@@ -223,66 +147,9 @@ function paint(ctx) {
     ? inventory.instances
     : (fan.pin_config?.instances || []);
 
-  // A late authoritative snapshot may confirm a write whose reply was lost.
-  for (const [id, draft] of draftById) {
-    if (draft._outcomeUnknown && instances.some((item) => item.id === draft._pendingId)) {
-      draftById.delete(id);
-      editorById.delete(id);
-    }
-  }
-
-  const readiness = pinStatus(ctx);
-  for (const [id, editor] of editorById) {
-    const pinFieldPart = editor.fields.pwm_pin;
-    if (!pinFieldPart) continue;
-    const selected = pinFieldPart.input.value;
-    const rebuilt = pinField(editor.original, editor.original.pwm || {});
-    if (selected) rebuilt.input.value = selected;
-    syncPinOptions(pinFieldPart.input, [...rebuilt.input.children]);
-    pinFieldPart.selected = rebuilt.selected;
-  }
-  if (el.readinessNote) {
-    const mappedPins = readiness.mapped_pins || [];
-    const selectedPin = mappedPins.find((pin) => pin.id === el.setupSelect?.value);
-    if (el.setupSelect) {
-      const options = [h('option', { value: '' }, '选择主控 PWM 引脚…')];
-      for (const pin of mappedPins) {
-        const stateLabel = pin.ready ? '已就绪' : pin.state === 'reboot_required' ? '待重启'
-          : pin.state === 'rollback_reboot_required' ? '回滚待重启'
-            : ['validation_failed', 'rollback_failed'].includes(pin.state) ? '验证失败' : '待配置';
-        options.push(h('option', { value: pin.id }, pin.label + ' · ' + stateLabel));
-      }
-      syncPinOptions(el.setupSelect, options);
-    }
-    const state = selectedPin?.state || readiness.state;
-    el.readinessNote.textContent = state === 'runtime_available'
-      ? (selectedPin ? selectedPin.label + ' 已就绪；' : '物理引脚与 PWM 控制器已就绪；') + '实例启用时由风扇服务按需导出 PWM 通道。'
-      : state === 'overlay_required'
-        ? (selectedPin?.reason || readiness.reason || '需要先启用 PWM 设备树配置') + '；可预览并确认写入受信 overlay 配置，之后需要重启设备。'
-        : state === 'reboot_required'
-          ? (selectedPin?.reason || 'PWM 配置已保存，需重启设备。') + '重启后返回本页点击“刷新引脚状态”验证，再创建风扇实例。'
-          : state === 'rollback_reboot_required'
-            ? '回滚配置已保存，请重启设备；返回后刷新状态，确认 overlay 已卸载。'
-            : ['validation_failed', 'rollback_failed'].includes(state)
-              ? (selectedPin?.reason || '设备已经重启，但 PWM 引脚未通过验证；检查启动日志，或回滚 overlay。')
-              : selectedPin?.reason || readiness.reason || 'PWM 准备状态未知；请检查设备端风扇服务。';
-  }
-
-  // Include drafts with live instances (drafts come first to show at top)
-  const allInstances = [...draftById.values(), ...instances.filter((i) => !draftById.has(i.id))];
+  const allInstances = instances;
   const itemById = new Map(items.map((item) => [item.id, item]));
   const disabled = !available || !ctx.link.online;
-  const pinReady = readiness.state === 'runtime_available' && (readiness.mapped_pins || []).some((pin) => pin.ready);
-  if (el.addBtn) el.addBtn.disabled = disabled || !pinReady;
-  if (el.configurePinBtn) {
-    const selected = (readiness.mapped_pins || []).find((pin) => pin.id === el.setupSelect?.value);
-    el.configurePinBtn.disabled = disabled || !selected || !['overlay_required', 'runtime_available'].includes(selected.state);
-  }
-  if (el.rollbackPinBtn) {
-    const selected = (readiness.mapped_pins || []).find((pin) => pin.id === el.setupSelect?.value);
-    el.rollbackPinBtn.disabled = disabled || !['reboot_required', 'validation_failed'].includes(selected?.state);
-  }
-  if (el.refreshSetupBtn) el.refreshSetupBtn.disabled = disabled;
 
   const cards = allInstances.map((instance) => {
     let parts = cardsById.get(instance.id);
@@ -335,7 +202,6 @@ function paint(ctx) {
     if (!instanceIds.has(id)) editorById.delete(id);
   }
 
-  el.addBtn.disabled = disabled || !pinReady;
 
   el.seg.querySelectorAll('button').forEach((b) => {
     b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
@@ -378,42 +244,12 @@ function paint(ctx) {
   drawCurve(fan.temp);
 }
 
-// Replacing native select options on every telemetry tick closes the open menu.
-// Compare visible option content, not snapshot identity (each poll is a new object).
-function syncPinOptions(select, options) {
-  const current = [...select.children];
-  if (current.length === options.length && current.every((option, i) =>
-    option.value === options[i].value && option.textContent === options[i].textContent)) return;
-  const selected = select.value;
-  select.replaceChildren(...options);
-  select.value = options.some((option) => option.value === selected) ? selected : '';
-}
 
 function field(label, value, type = 'text', attrs = {}) {
   const input = h('input', { type, value: value ?? '', ...attrs });
   return { input, el: h('label.fan-field', {}, h('span', label), input) };
 }
 
-function pinField(instance, pwm) {
-  const readiness = pinStatus(ctxRef);
-  const pins = readiness.mapped_pins || [
-    { id: 'radxa-zero3w-pin21-pwm12-m1', label: 'pin 21 · PWM12_M1', pin: 21, function: 'PWM12_M1', gpio: 149, chip: null, channel: 0, ready: false },
-    { id: 'radxa-zero3w-pin24-pwm13-m1', label: 'pin 24 · PWM13_M1', pin: 24, function: 'PWM13_M1', gpio: 150, chip: null, channel: 0, ready: false },
-  ];
-  const current = instance.pwm_pin || '';
-  const select = h('select', { value: current, 'aria-label': 'PWM 物理引脚' });
-  select.append(h('option', { value: '' }, '选择 PWM 引脚…'));
-  for (const pin of pins) select.append(h('option', { value: pin.id }, pin.label));
-  const resolved = pins.find((pin) => pin.id === current)
-    || (pwm && pins.find((pin) => pin.chip === Number(pwm.chip) && pin.channel === Number(pwm.channel)));
-  if (resolved) select.value = resolved.id;
-  return { input: select, el: h('label.fan-field', {}, h('span', '主控 PWM 引脚'), select),
-    selected: () => {
-      const pin = pins.find((entry) => entry.id === select.value);
-      return pin && pin.ready && Number.isFinite(pin.chip)
-        ? { chip: pin.chip, channel: pin.channel, pin_id: pin.id } : null;
-    } };
-}
 
 function directionField(instance) {
   const input = h('select', { 'aria-label': 'PWM 调速方向' });
@@ -429,27 +265,23 @@ function renderInstanceEditor(instance, disabled = false) {
     // Reuse existing editor for all existing IDs - preserve user edits
     const row = existing.row;
     const fields = existing.fields;
-    // ID field is immutable for persisted instances (not drafts)
-    fields.id.input.disabled = !instance._draft;
+    fields.id.input.disabled = true;
     // Other fields reflect current network state
     Object.entries(fields).forEach(([key, f]) => {
-      if (key !== 'id') f.input.disabled = disabled;
+      if (key !== 'id') f.input.disabled = disabled || (isBound(instance.id) && key !== 'name');
     });
     existing.saveBtn.disabled = disabled || pendingSaves.has(instance.id) || !!instance._outcomeUnknown;
-    existing.removeBtn.disabled = disabled;
+    existing.removeBtn.disabled = disabled || isBound(instance.id);
     existing.original = instance;
-    existing.toggleBtn.disabled = disabled || !!instance._draft;
+    existing.toggleBtn.disabled = disabled;
     existing.toggleBtn.textContent = instance.enabled === false ? '启用实例' : '禁用实例';
     return row;
   }
 
-  const pwm = instance.pwm || {};
   const fields = {
-    id: field('实例 ID', instance.id, 'text', { maxlength: '64', disabled: !instance._draft }),
+    id: field('实例 ID', instance.id, 'text', { maxlength: '64', disabled: true }),
     name: field('显示名称', instance.name, 'text', { maxlength: '64' }),
-    pwm_pin: pinField(instance, pwm),
     active_low: directionField(instance),
-    tach_gpio: field('测速 GPIO（可选）', instance.tach_gpio ?? '', 'number', { min: '0', max: '65535' }),
     period_ns: field('周期 ns', instance.period_ns || 40000, 'number', { min: '1000', max: '10000000' }),
     pulses_per_rev: field('每转脉冲数', instance.pulses_per_rev || 2, 'number', { min: '1', max: '16' }),
   };
@@ -458,14 +290,15 @@ function renderInstanceEditor(instance, disabled = false) {
   const toggleBtn = btn(instance.enabled === false ? '启用实例' : '禁用实例', {
     size: 'sm', onClick: () => toggleInstance(instance.id),
   });
-  toggleBtn.disabled = disabled || !!instance._draft;
-  removeBtn.disabled = disabled;
+  toggleBtn.disabled = disabled;
+  removeBtn.disabled = disabled || isBound(instance.id);
   saveBtn.disabled = disabled || pendingSaves.has(instance.id) || !!instance._outcomeUnknown;
   // ID field already set immutable above; other fields follow network state
   Object.entries(fields).forEach(([key, f]) => {
-    if (key !== 'id') f.input.disabled = disabled;
+    if (key !== 'id') f.input.disabled = disabled || (isBound(instance.id) && key !== 'name');
   });
-  const row = card({ title: instance.name || instance.id, sub: `型号驱动：${instance.driver_id}` },
+  const row = card({ title: instance.name || instance.id, sub: isBound(instance.id)
+    ? 'HAT 接口已绑定；接线参数需禁用并解绑后调整' : '原有直连实例：保留既有接线，迁移请在接口配置中关联' },
     h('div.fan-instance-fields', {}, ...Object.values(fields).map((part) => part.el)),
     h('div.row', { style: { marginTop: '10px' } }, saveBtn, toggleBtn, removeBtn));
 
@@ -475,17 +308,6 @@ function renderInstanceEditor(instance, disabled = false) {
 
 function readInstance(instance, fields) {
   const value = (name) => fields[name].input.value.trim();
-  const optionalNumber = (name) => {
-    const v = value(name);
-    if (v === '') return null;
-    const n = Number(v);
-    return Number.isFinite(n) ? n : null;
-  };
-  const requiredNumber = (name) => {
-    const v = value(name);
-    if (v === '') return NaN;
-    return Number(v);
-  };
   const period = Number(value('period_ns'));
   const pulses = Number(value('pulses_per_rev'));
   return {
@@ -493,12 +315,12 @@ function readInstance(instance, fields) {
     name: value('name'),
     driver_id: instance.driver_id || 'zelux.fan.radxa-pwm',
     enabled: instance.enabled !== false,
-    pwm: fields.pwm_pin.selected(),
-    pwm_pin: fields.pwm_pin.input.value,
-    active_low: value('active_low') === 'true',
-    period_ns: Number.isFinite(period) ? period : NaN,
-    tach_gpio: optionalNumber('tach_gpio'),
-    pulses_per_rev: Number.isFinite(pulses) ? pulses : NaN,
+    pwm: instance.pwm,
+    pwm_pin: instance.pwm_pin,
+    active_low: isBound(instance.id) ? instance.active_low : value('active_low') === 'true',
+    period_ns: isBound(instance.id) ? instance.period_ns : Number.isFinite(period) ? period : NaN,
+    tach_gpio: instance.tach_gpio ?? null,
+    pulses_per_rev: isBound(instance.id) ? instance.pulses_per_rev : Number.isFinite(pulses) ? pulses : NaN,
   };
 }
 
@@ -517,7 +339,7 @@ async function saveInstance(original, fields) {
     return;
   }
   if (!instance.pwm || !Number.isFinite(instance.pwm.chip) || !Number.isFinite(instance.pwm.channel)) {
-    toast('请选择此设备档案支持的 PWM 物理引脚。', 'warn');
+    toast('原实例接线无效，请通过 HAT 接口重新预检绑定。', 'warn');
     return;
   }
   if (!Number.isFinite(instance.period_ns) || instance.period_ns < 1000 || instance.period_ns > 10000000) {
@@ -535,10 +357,9 @@ async function saveInstance(original, fields) {
   pendingSaves.add(original.id);
   paint(ctx);
   try {
-    const op = original._draft ? 'instance_create' : 'instance_update';
+    const op = 'instance_update';
     const response = await ctx.run('fan.op', { op, instance_id: original.id, instance });
     if (ctxRef !== ctx || el !== scope) return;
-    draftById.delete(original.id);
     editorById.delete(original.id);
     applyFanResponse(ctx, response, scope);
     const warning = response?.result?.refresh_warning;
@@ -569,14 +390,15 @@ async function toggleInstance(instanceId) {
   const ctx = ctxRef;
   const scope = el;
   const instance = editorById.get(instanceId)?.original;
-  if (!instance || instance._draft) return;
+  if (!instance) return;
   const enabled = instance.enabled === false;
   if (!enabled && !window.confirm('禁用会立即停止该风扇，请确认设备仍有足够散热。')) return;
   try {
     const response = await ctx.run('fan.op', { op: enabled ? 'instance_enable' : 'instance_disable', instance_id: instanceId });
     if (ctxRef !== ctx || el !== scope) return;
     applyFanResponse(ctx, response, scope);
-    const warning = response?.result?.refresh_warning;
+    const warning = response?.result?.refresh_warning || (response?.fan?.topology_blocked?.[instanceId]
+      ? `配置已保存，但先前输出状态未确认：${response.fan.topology_blocked[instanceId]}` : '');
     toast(warning || (enabled ? '实例已启用，自动温控已接管。' : '实例已禁用，输出已停止。'), warning ? 'warn' : 'ok');
   } catch (err) { toast(err.message || String(err), 'error'); }
 }
@@ -589,19 +411,12 @@ function sameChildren(parent, desired) {
 async function deleteInstance(instanceId) {
   const ctx = ctxRef;
   const scope = el;
-  if (draftById.has(instanceId)) {
-    draftById.delete(instanceId);
-    editorById.delete(instanceId);
-    paint(ctxRef);
-    return;
-  }
   const item = ctxRef?.state()?.fan?.items?.find((fan) => fan.id === instanceId);
   const label = item?.name || instanceId;
   if (!window.confirm(`删除实例”${label}”？\n\n该实例会立即停止，风扇服务持有的 PWM/GPIO 将被释放。\n请确认设备仍有足够散热。`)) return;
   try {
     const response = await ctx.run('fan.op', { op: 'instance_delete', instance_id: instanceId, confirm: true });
     if (ctxRef !== ctx || el !== scope) return;
-    draftById.delete(instanceId);
     editorById.delete(instanceId);
     applyFanResponse(ctx, response, scope);
     if (response?.result?.refresh_warning) {
@@ -626,13 +441,8 @@ async function deleteInstance(instanceId) {
   } catch (err) { toast(err.message || String(err), 'error'); }
 }
 
-function addInstance() {
-  const id = `fan-${Date.now().toString(36)}-${(++draftCounter).toString(36)}`;
-  const draft = { id, name: '新风扇', driver_id: 'zelux.fan.radxa-pwm', enabled: true,
-    pwm: { chip: '', channel: '' }, pwm_pin: '', period_ns: 40000,
-    tach_gpio: null, pulses_per_rev: 2, _draft: true };
-  draftById.set(id, draft);
-  paint(ctxRef);
+function isBound(id) {
+  return !!hardwareState?.topology?.bindings?.some(binding => binding.device_id === id);
 }
 
 /* ---------------------------------------------------------------- 曲线绘制 */

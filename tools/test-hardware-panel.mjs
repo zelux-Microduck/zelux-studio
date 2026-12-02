@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { ROUTES, MORE_PATHS } from '../js/router.js';
+class Element {
+  constructor(tag = '') { this.tagName = tag; this.children = []; this.events = {}; this.style = {}; this.dataset = {}; this.attributes = {}; this.value = ''; this.disabled = false; }
+  append(...nodes) { for (const node of nodes) { node.parentNode = this; this.children.push(node); } }
+  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+  addEventListener(name, fn) { this.events[name] = fn; }
+  setAttribute(key, val) { this.attributes[key] = val; }
+  set textContent(val) { this.text = String(val); this.children = []; }
+  get textContent() { return (this.text || '') + this.children.map(n => n.textContent).join(''); }
+}
+const all = node => [node, ...node.children.flatMap(all)];
+globalThis.Node = Element;
+globalThis.document = { createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag),
+  createTextNode: text => { const node = new Element('#text'); node.textContent = text; return node; }, getElementById: () => null };
+globalThis.window = { confirm: () => true };
+const { createHardwarePanel } = await import('../js/hardware-panel.js');
+const calls = [];
+let state = { board: { id: 'orangepi-zero3w', name: 'Orange Pi Zero 3W', state: 'acceptance_pending', status: 'manual' },
+  catalog: [{ id: 'elec-rpi-robot-hat-d1', brand: 'elec_RPI_Robot_HAT', model: 'D1' }],
+  topology: { schema: 'zelux.hardware-topology/v1', hats: [], bindings: [] }, resolved: [] };
+let request;
+// Protocol fixture: keep Studio tests independent of sibling checkout locations.
+const d1 = { ...state.catalog[0], connectors: Object.fromEntries([
+  ['J5', 'i2c', 'sda', 3, 'scl', 5], ['J6', 'gpio-pair', 'io1', 7, 'io2', 29],
+  ['J7', 'fan-pwm-with-optional-tach', 'tach', 24, 'pwm', 21], ['J8', 'gpio-pair', 'io1', 19, 'io2', 23]
+].map(([key, usage, first, pin3, second, pin4]) => [key, { usage: [usage], electrical: '3.3V；须核验实物接线',
+  signals: { ground: { connector_pin: 1 }, supply: { connector_pin: 2, volts: 3.3 },
+    [first]: { connector_pin: 3, header_pin: pin3 }, [second]: { connector_pin: 4, header_pin: pin4 } } }])) };
+state.catalog = [d1];
+const ctx = { link: { online: true }, cmd: async (name, args) => {
+  calls.push([name, args]);
+  if (name === 'fan.op') return { fan: { inventory: { instances: [] } } };
+  if (args.op === 'preview') { request = args.request; return { token: 'topology-token', plan: { topology: request.topology } }; }
+  if (args.op === 'pwm_preview') return { preview: { token: 'overlay-token', diff: 'PE3 overlay' } };
+  return { hardware: structuredClone(state) };
+}, run: async (name, args) => {
+  calls.push([name, args]);
+  if (args.op === 'apply') state.topology = structuredClone(request.topology);
+  return { ok: true };
+} };
+let panel = createHardwarePanel(ctx);
+const button = text => all(panel.el).find(n => n.tagName === 'button' && n.textContent === text);
+const input = label => all(panel.el).find(n => n.attributes['aria-label'] === label);
+await panel.refresh();
+assert.ok(panel.el.textContent.includes('Orange Pi Zero 3W'));
+assert.ok(all(panel.el).filter(n => n.tagName === 'select').every(n => !/主控|Board/.test(n.attributes['aria-label'] || '')));
+assert.equal(input('HAT 型号').children[0].textContent, 'D1');
+await button('预览并添加 HAT').events.click();
+assert.equal(state.topology.hats[0].profile_id, 'elec-rpi-robot-hat-d1');
+assert.ok(!('board_id' in request.topology));
+assert.ok(!all(panel.el).some(n => n.attributes['aria-label'] === 'HAT 接口'), 'HAT page must not duplicate fan binding controls');
+for (const key of ['J5', 'J6', 'J7', 'J8']) assert.ok(panel.el.textContent.includes(key), `HAT page must describe ${key}`);
+assert.ok(!calls.some(([name]) => name === 'fan.op'), 'HAT management page must not fetch the fan inventory');
+panel.dispose();
+panel = createHardwarePanel(ctx, { section: 'fan' });
+await panel.refresh();
+assert.equal(input('HAT 品牌'), undefined, 'fan page must not duplicate HAT model management');
+assert.deepEqual(input('HAT 接口').children.map(node => node.value), ['J5', 'J6', 'J7', 'J8']);
+for (const key of ['J5', 'J6', 'J8']) {
+  input('HAT 接口').value = key;
+  input('HAT 接口').events.change();
+  assert.equal(button('预览并绑定 J7').disabled, true, `${key} must not be treated as a PWM fan port`);
+  assert.ok(input('接口能力与接线').textContent.includes(`${key}.3`));
+  const count = calls.length;
+  await button('预览并绑定 J7').events.click();
+  await button('仅保存草稿（不生效）').events.click();
+  assert.equal(calls.length, count, 'unsupported ports must not send binding or draft writes');
+}
+input('HAT 接口').value = 'J7';
+input('HAT 接口').events.change();
+const before = calls.length;
+await button('预览并绑定 J7').events.click();
+assert.equal(calls.length, before, 'new fan must not guess PWM polarity');
+input('J7 PWM 极性').value = 'true';
+input('已核实 D1 和 J7 电气连接').checked = true;
+await button('预览并绑定 J7').events.click();
+assert.equal(request.fan.active_low, true);
+assert.equal(request.topology.bindings[0].connector, 'J7');
+assert.ok(!('pwm' in request.fan), 'browser must not supply Linux resource numbers for HAT binding');
+await button('预览 J7 设备树配置').events.click();
+assert.ok(calls.some(([, args]) => args.op === 'pwm_apply' && args.token === 'overlay-token' && args.confirm));
+state.board = { state: 'unknown_board', name: '未知主控' };
+await panel.refresh();
+assert.equal(button('预览并绑定 J7').disabled, true);
+assert.equal(button('预览并添加 HAT'), undefined);
+panel.dispose();
+const route = ROUTES.find(route => route.path === '/hardware');
+assert.equal(route.title, 'HAT 扩展板');
+assert.equal(route.file, 'hardware');
+assert.ok(!route.hidden, 'HAT page must appear in sidebar navigation');
+assert.ok(MORE_PATHS.includes(route.path), 'HAT page must remain accessible on mobile');
+const fanSource = await readFile(new URL('../js/pages/fan.js', import.meta.url), 'utf8');
+assert.ok(fanSource.includes("section: 'fan'"), 'fan page must host the connector configuration');
+assert.ok(!/PWM 物理引脚|待配置 PWM|测速 GPIO（可选）|pwm_setup_preview|instance_create/.test(fanSource), 'old direct-pin and raw GPIO configuration must be removed');
+const hardwarePage = await import('../js/pages/hardware.js');
+const page = hardwarePage.page(ctx);
+assert.ok(page.textContent.includes('HAT 扩展板'));
+assert.ok(all(page).some(node => node.attributes['aria-label'] === 'HAT 型号'));
+assert.ok(!all(page).some(node => node.attributes['aria-label'] === 'HAT 接口'));
+hardwarePage.unmount();
+console.log('PASS: detected Board read-only, D1 J5/J6/J7/J8 catalog, non-PWM write/draft rejection, explicit polarity, overlay token envelope, unknown-board gating');

@@ -96,12 +96,14 @@ export function page(ctx) {
   const directionApplyBtn = btn('应用软件配置', { disabled: !ctx.link?.online, onClick: () => applySavedDirections(ctx) });
   const mirrorBtn = btn('镜像左右腿 ID', { disabled: !ctx.link?.online, onClick: () => mirrorLegs(ctx) });
   const mappingDesc = h('div.page-desc', '正在读取左右腿映射…');
+  const protocolBtn = btn('舵机协议', { disabled: !ctx.link?.online, onClick: () => configureProtocol(ctx) });
   const header = h('div.row-between', {},
     h('div', {},
       h('h1.page-title', '舵机'),
       mappingDesc),
     h('div.page-head-actions', {},
       directionApplyBtn,
+      protocolBtn,
       mirrorBtn,
       btn('读取全部', { icon: 'refresh', onClick: () => readAll() }),
       btn('回总控', { onClick: () => ctx.go('/') })));
@@ -318,6 +320,79 @@ function cell(name, value, label = '') {
   return h('span.cell', { class: name, 'data-label': label }, value);
 }
 
+let protocolBusy = false;
+async function configureProtocol(ctx) {
+  if (protocolBusy) return;
+  protocolBusy = true;
+  try {
+    const status = await ctx.cmd('servo.protocol', { action: 'status' }, { timeout: 15000 });
+    const offline = status?.daemon_running === false && status?.runtime === null
+      && status?.pending_start === true && status?.pending_restart === false;
+    if (status?.schema !== 'zelux.servo-protocol/v1' || !['feetech-sts', 'dynamixel2'].includes(status.saved)
+        || (!offline && !['feetech-sts', 'dynamixel2'].includes(status.runtime))) {
+      throw new Error('请更新配套 Agent 和 robotd API46；不能推测当前协议');
+    }
+    if (status.pending_restart) {
+      await restartProtocol(ctx, status);
+      return;
+    }
+    const select = h('select', { 'aria-label': '舵机总线协议' },
+      h('option', { value: 'feetech-sts' }, '飞特 STS（HD1910 等兼容型号）'),
+      h('option', { value: 'dynamixel2', disabled: status.requires_feetech }, 'Dynamixel Protocol 2.0'));
+    select.value = status.saved;
+    const confirmed = await ctx.confirm({ title: '舵机总线协议', okText: '确认保存协议', danger: true,
+      body: h('div.stack-8', {},
+        h('div', {}, offline ? `robotd 未运行；已保存：${status.saved}（下次启动生效）`
+          : `运行中：${status.runtime}；已保存：${status.saved}${status.pending_restart ? '（待重启）' : ''}`),
+        h('label', {}, '协议 ', select),
+        h('div.note', {}, '整条舵机总线共用协议，不是逐颗设置。仅修改 robotd 软件配置，不更改舵机固件、ID、波特率、中位或方向。'),
+        h('div.note', {}, status.requires_feetech ? '当前 HD1910 策略或 qingmu-a1 IMU 要求飞特协议，不能单独切换为 Dynamixel。' : 'Dynamixel 运行后端可选，但 Studio 寄存器维护目前仅支持飞特 STS。'),
+        h('div.note', {}, offline ? '当前为离线配置：保存不启动 robotd、不探测串口、不发送舵机指令。完整硬件配置确认后，下次启动服务时加载。'
+          : '先退出驾驶、卸力并交还维护总线。保存不在线切换、不自动重启；保存后可单独确认“安全重启 robotd”，也可稍后重新打开此窗口操作。')) });
+    if (!confirmed || select.value === status.saved) return;
+    const result = await ctx.run('servo.protocol', { action: 'save', protocol: select.value,
+      expected: status.saved, confirmed: true }, { timeout: 15000 });
+    if (result.daemon_running === false && result.pending_start === true) {
+      toast('协议已保存；robotd 未运行，下次启动生效。未启动服务、未发送舵机指令', 'ok', 8000);
+      return;
+    }
+    toast(result.pending_restart ? '协议已保存，当前总线未切换；需断舵机电源后安全重启验证' : '协议已保存并与运行配置一致', 'ok', 7000);
+    if (result.pending_restart) await restartProtocol(ctx, result);
+  } catch (error) { toastError(error); }
+  finally { protocolBusy = false; }
+}
+
+async function restartProtocol(ctx, status) {
+  if (status.restart_supported !== true || !status.instance_id) {
+    throw new Error('配置已保存，但安全重启接口不可用；请更新配套 Agent 和 robotd API46');
+  }
+  const confirmed = await ctx.confirm({ title: '舵机协议 · 待重启生效',
+    okText: '安全重启 robotd', danger: true,
+    message: `运行中：${status.runtime}；已保存：${status.saved}。\n\n仅重启 robotd 服务，不重启主控，不自动初始化或驾驶。\n请先退出驾驶、交还维护总线并点击卸力；固定支撑机器人，然后断开舵机电源。\n\n确认已完成上述准备后继续。重启会同时加载其他已保存的 robotd 配置。` });
+  if (!confirmed) return;
+  const current = await ctx.cmd('servo.protocol', { action: 'status' }, { timeout: 8000 });
+  if (current.instance_id !== status.instance_id || current.saved !== status.saved || !current.pending_restart) {
+    throw new Error('协议或 robotd 进程已变化，请重新打开协议窗口核对');
+  }
+  const result = await ctx.run('servo.protocol', { action: 'restart', expected: status.saved,
+    instance_id: status.instance_id, confirmed: true, supported: true }, { timeout: 8000 });
+  if (result.restart_requested !== true) throw new Error('robotd 未确认重启请求，请刷新状态，勿重复提交');
+  toast('已请求重启 robotd，正在等待新进程并核对协议…', 'warn', 7000);
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    let next;
+    try { next = await ctx.cmd('servo.protocol', { action: 'status' }, { timeout: 2000 }); }
+    catch { continue; }
+    if (next.schema !== 'zelux.servo-protocol/v1' || !next.instance_id || next.instance_id === status.instance_id) continue;
+    if (next.runtime !== status.saved || next.saved !== status.saved || next.pending_restart !== false) {
+      throw new Error('robotd 已重启，但协议与确认值不一致，请保持舵机断电并检查配置');
+    }
+    toast(`robotd 已重启，协议已生效：${next.runtime}；尚未进行硬件通讯或运动验收`, 'ok', 8000);
+    return;
+  }
+  throw new Error('尚未确认 robotd 新进程和协议生效，请保持舵机断电并检查服务状态；勿重复重启');
+}
+
 const directionJobs = new Set();
 let directionRestarting = false;
 
@@ -410,14 +485,16 @@ async function mirrorLegs(ctx) {
     if (session(ctx)) await ctx.run('servo.bus', { op: 'release' });
     await ctx.run('relax', {}, { timeout: 8000 });
     let safe = false;
+    let blockedReason = '';
     for (let attempt = 0; attempt < 20; attempt += 1) {
       if (pageCtx !== ctx) return;
       const current = await ctx.cmd('servo.direction', { action: 'status' }, { timeout: 8000 });
       if (current.instance_id !== status.instance_id) throw new Error('robotd 已重启，请刷新后重新确认映射');
       if (current.mapping_change_safe === true) { safe = true; break; }
+      blockedReason = current.mapping_change_reason || '未收到完整的安全确认，请检查配套 robotd 版本';
       await new Promise(resolve => setTimeout(resolve, 150));
     }
-    if (!safe) throw new Error('尚未确认全部卸力和退出驾驶，未保存映射；请检查状态后重试');
+    if (!safe) throw new Error(`未保存映射：${blockedReason}；请检查状态后重试`);
     await ctx.run('servo.direction', { action: 'mirror_legs', mirrored: target,
       expected_mirrored: mapping.saved, expected: status.saved, confirmed: true }, { timeout: 8000 });
     if (pageCtx !== ctx) return;

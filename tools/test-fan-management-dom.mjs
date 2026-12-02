@@ -33,173 +33,141 @@ const fanPage = await import('../js/pages/fan.js');
 const calls = [];
 let notify;
 const instance = { id: 'main', name: 'Main', driver_id: 'zelux.fan.radxa-pwm', enabled: true,
-  pwm: { chip: 0, channel: 0 }, period_ns: 40000 };
-const pinReady = { profile: 'radxa-zero3w-rk3566-pwm.v1', state: 'runtime_available', mapped_pins: [
-  { id: 'radxa-zero3w-pin24-pwm13-m1', label: 'pin 24 · PWM13_M1', pin: 24, function: 'PWM13_M1', gpio: 150, chip: 0, channel: 0, ready: true, registered: true },
-] };
-let state = { fan_pins: pinReady, fan: { available: true, mode: 'auto', inventory: { instances: [instance] },
+  pwm: { chip: 0, channel: 0 }, pwm_pin: 'legacy-pin', tach_gpio: 150,
+  active_low: false, period_ns: 40000, pulses_per_rev: 2 };
+let state = { fan: { available: true, mode: 'auto', inventory: { instances: [instance] },
   items: [{ id: 'main', pct: 60, control_mode: 'auto' }] } };
+let hardware = { board: { id: 'orangepi-zero3w', name: 'Orange Pi Zero 3W', state: 'acceptance_pending' },
+  catalog: [{ id: 'elec-rpi-robot-hat-d1', brand: 'elec_RPI_Robot_HAT', model: 'D1' }],
+  topology: { schema: 'zelux.hardware-topology/v1', hats: [], bindings: [] }, resolved: [] };
+let request, applyHook = null;
 const ctx = { link: { online: true }, state: () => state,
-  store: { subscribe(fn) { notify = fn; return () => {}; } },
-  run: async (name, args) => { calls.push([name, args]); return { result: { released: [] } }; },
-  cmd: async (name, args) => { calls.push([name, args]); return args.op === 'pwm_setup_status' ? { pwm_setup: pinReady } : {}; } };
-const root = fanPage.page(ctx);
+  store: { subscribe(fn) { notify = fn; return () => { notify = null; }; },
+    set(key, value) { assert.equal(key, 'st'); state = value; notify?.(); } },
+  cmd: async (name, args) => {
+    calls.push([name, structuredClone(args)]);
+    if (name === 'fan.op') return { fan: structuredClone(state.fan) };
+    if (args.op === 'preview') {
+      request = structuredClone(args.request);
+      return { token: 'topology-token', plan: { topology: request.topology } };
+    }
+    if (args.op === 'pwm_preview') return { preview: { token: 'overlay-token', diff: 'PE3 overlay' } };
+    return { hardware: structuredClone(hardware) };
+  },
+  run: async (name, args) => {
+    calls.push([name, structuredClone(args)]);
+    if (name === 'hardware.op') {
+      if (args.op === 'apply') {
+        if (applyHook) await applyHook();
+        hardware.topology = structuredClone(request.topology);
+        if (request.fan) {
+          const created = { ...request.fan, id: request.topology.bindings[0].device_id,
+            driver_id: 'zelux.fan.radxa-pwm', enabled: false, pwm: { chip: 7, channel: 0 },
+            pwm_pin: 'orangepi-zero3w-pin21-pwm0-pe3', tach_gpio: null };
+          state.fan.inventory.instances.push(created);
+        }
+      }
+      return { ok: true };
+    }
+    const instances = state.fan.inventory.instances;
+    const current = instances.find(i => i.id === args.instance_id);
+    if (args.op === 'instance_update') Object.assign(current, structuredClone(args.instance));
+    if (args.op === 'instance_enable') current.enabled = true;
+    if (args.op === 'instance_disable') current.enabled = false;
+    return { fan: structuredClone(state.fan), result: { released: [] } };
+  } };
+const flush = () => new Promise(resolve => setImmediate(resolve));
+let root = fanPage.page(ctx);
 fanPage.mount(ctx);
-const firstRange = root.querySelectorAll('input').find(n => n.attributes.type === 'range');
-const nameInput = root.querySelectorAll('input').find(n => n.attributes.type === 'text');
-const editorSave = all(root).find(n => n.tagName === 'button' && n.textContent === '保存实例');
-const editorSaveParent = editorSave.parentNode;
-nameInput.value = 'unsaved local edit';
+await flush();
 const button = text => all(root).find(n => n.tagName === 'button' && n.textContent === text);
+const input = label => all(root).find(n => n.attributes['aria-label'] === label);
+assert.equal(input('HAT 型号'), undefined, 'fan page must not manage HAT models');
+assert.equal(input('待配置 PWM 物理引脚'), undefined);
+assert.equal(input('PWM 物理引脚'), undefined);
+assert.equal(button('添加风扇实例'), undefined, 'raw pin based creation must be replaced');
+assert.equal(button('预览并绑定 J7').disabled, true, 'missing HAT must block binding');
+assert.ok(root.textContent.includes('请先到左栏 HAT 扩展板页面添加 D1'));
+const firstRange = root.querySelectorAll('input').find(n => n.attributes.type === 'range');
+const nameInput = root.querySelectorAll('input').find(n => n.attributes.type === 'text' && !n.disabled);
+nameInput.value = 'unsaved local edit';
 await button('禁用实例').events.click();
 assert.equal(calls.at(-1)[1].op, 'instance_disable');
-assert.equal(calls.at(-1)[1].instance_id, 'main');
-state = { ...state, fan: { ...state.fan, inventory: { instances: [{ ...instance, enabled: false }] }, items: [] } };
-notify();
-assert.equal(root.querySelectorAll('input').find(n => n.attributes.type === 'range').disabled, true);
-assert.equal(root.querySelectorAll('input').find(n => n.attributes.type === 'range'), firstRange,
-  'polling must preserve live fan-card node identity');
-assert.equal(root.querySelectorAll('input').find(n => n.attributes.type === 'text'), nameInput,
-  'polling must preserve editor input node identity');
-assert.equal(nameInput.value, 'unsaved local edit', 'polling must not overwrite an in-progress edit');
-assert.equal(editorSave.parentNode, editorSaveParent,
-  'polling must keep the existing editor row in place');
-await button('启用实例').events.click();
-assert.equal(calls.at(-1)[1].op, 'instance_enable');
+assert.equal(firstRange.disabled, true);
+assert.equal(root.querySelectorAll('input').find(n => n.attributes.type === 'range'), firstRange);
+assert.equal(nameInput.value, 'unsaved local edit', 'telemetry must preserve in-progress edits');
 await button('保存实例').events.click();
-assert.equal(calls.at(-1)[1].instance.enabled, false, 'save must not re-enable stale editor state');
-const direction = root.querySelectorAll('select').find(n => n.attributes['aria-label'] === 'PWM 调速方向');
-assert.equal(direction.value, 'false');
+assert.equal(calls.at(-1)[1].instance.enabled, false, 'save must preserve current torque-independent fan enable state');
+assert.deepEqual(calls.at(-1)[1].instance.pwm, instance.pwm, 'legacy mapping must be preserved without editable GPIO fields');
+assert.equal(calls.at(-1)[1].instance.tach_gpio, 150);
+const direction = input('PWM 调速方向');
 direction.value = 'true';
 notify();
-assert.equal(direction.value, 'true', 'polling must preserve the edited PWM direction');
+assert.equal(direction.value, 'true');
 await button('保存实例').events.click();
 assert.equal(calls.at(-1)[1].instance.active_low, true);
-const count = calls.length;
-button('添加风扇实例').events.click();
-const drafts = all(root).filter(n => n.tagName === 'button' && n.textContent === '删除实例');
-await drafts[0].events.click();
-assert.equal(calls.length, count, 'discarding draft must not call service');
+await button('启用实例').events.click();
+assert.equal(calls.at(-1)[1].op, 'instance_enable');
 ctx.link.online = false;
 notify();
-assert.equal(button('启用实例').disabled, true);
-fanPage.unmount();
-console.log('PASS: fan DOM enable/disable, immutable identity, stale editor state, draft deletion and offline gating');
-
-// Creation must replace the draft immediately, without waiting for polling.
+assert.equal(button('禁用实例').disabled, true);
 ctx.link.online = true;
-ctx.store.set = (key, value) => { assert.equal(key, 'st'); state = value; notify?.(); };
-let view;
-// Overlay onboarding previews the exact change and requires a second confirmed write.
-const overlayPending = { ...pinReady, state: 'overlay_required', mapped_pins: [
-  { ...pinReady.mapped_pins[0], ready: false, state: 'overlay_required' },
-] };
-state = { fan_pins: overlayPending, fan: { available: true, inventory: { instances: [] }, items: [] } };
-ctx.cmd = async (_name, args) => { calls.push([_name, args]); return { pwm_setup: overlayPending }; };
-view = fanPage.page(ctx); fanPage.mount(ctx);
-await Promise.resolve();
-state = { fan_pins: overlayPending, fan: { available: true, inventory: { instances: [] }, items: [] } };
-const setupSelect = view.querySelectorAll('select')[0];
-notify();
-const setupOptions = [...setupSelect.children];
-for (let i = 0; i < 20; i++) {
-  // Production WebSocket replaces the entire snapshot without fan_pins.
-  state = { fan: { ...state.fan, temp: 40 + i } };
-  notify();
-  assert.deepEqual([...setupSelect.children], setupOptions,
-    'telemetry must not rebuild native PWM options while the menu is open');
-}
-assert.equal(setupOptions[1].value, 'radxa-zero3w-pin24-pwm13-m1');
-assert.ok(all(view).some(n => n.textContent.includes('可预览并确认写入受信 overlay')),
-  'setup response must survive full telemetry snapshot replacement');
-await button('刷新引脚状态').events.click();
-state = { fan: { ...state.fan, temp: 45 } };
-notify();
-assert.equal(setupSelect.children[1], setupOptions[1], 'manual refresh and next telemetry must not empty pins');
-const pendingSetupReplies = [];
-ctx.cmd = () => new Promise(resolve => pendingSetupReplies.push(resolve));
-const oldRefresh = button('刷新引脚状态').events.click();
-const newRefresh = button('刷新引脚状态').events.click();
-pendingSetupReplies[1]({ pwm_setup: overlayPending });
-await newRefresh;
-pendingSetupReplies[0]({ pwm_setup: { state: 'unavailable', mapped_pins: [] } });
-await oldRefresh;
-assert.equal(setupSelect.children[1], setupOptions[1], 'late old refresh must not erase newer setup state');
-setupSelect.value = 'radxa-zero3w-pin24-pwm13-m1';
-setupSelect.events.change();
-notify();
-assert.equal(setupSelect.value, 'radxa-zero3w-pin24-pwm13-m1', 'polling must preserve selection');
-assert.equal(setupSelect.children[1], setupOptions[1], 'selection must not rebuild options');
-assert.equal(all(view).find(n => n.tagName === 'button' && n.textContent === '预览并配置 PWM 引脚').disabled, false);
-ctx.cmd = async (_name, args) => {
-  calls.push([_name, args]);
-  if (args.op === 'pwm_setup_preview') return { preview: { state: 'preview', token: 'one-use-token', diff: 'user_overlays=...'} };
-  return { pwm_setup: overlayPending };
-};
-ctx.run = async (name, args) => { calls.push([name, args]); return { ok: true }; };
-await button('预览并配置 PWM 引脚').events.click();
-assert.ok(calls.some(([, args]) => args.op === 'pwm_setup_preview'));
-assert.ok(calls.some(([, args]) => args.op === 'pwm_setup_apply' && args.confirm === true && args.token === 'one-use-token'));
-fanPage.unmount();
 
-ctx.cmd = async (_name, args) => { calls.push([_name, args]); return { pwm_setup: pinReady }; };
-state = { otherModule: { keep: true }, fan_pins: pinReady, fan: { available: true, inventory: { instances: [] }, items: [] } };
-view = fanPage.page(ctx);
-fanPage.mount(ctx);
-const findButton = (view, text) => all(view).find(n => n.tagName === 'button' && n.textContent === text);
-function newDraft(view) {
-  findButton(view, '添加风扇实例').events.click();
-  const save = findButton(view, '保存实例');
-  const row = save.parentNode.parentNode;
-  const inputs = row.querySelectorAll('input');
-  const selects = row.querySelectorAll('select');
-  selects[0].value = 'radxa-zero3w-pin24-pwm13-m1';
-  return { save, id: inputs[0].value };
-}
-let draft = newDraft(view);
+// HAT is managed elsewhere; only its connector is selected here.
+hardware.topology.hats = [{ id: 'hat-1', profile_id: 'elec-rpi-robot-hat-d1', upstream: { board_header: 'main-40pin', wiring: 'standard' } }];
+await button('刷新硬件状态').events.click();
+assert.equal(button('预览并绑定 J7').disabled, false);
+assert.equal(input('HAT 接口').value, 'J7');
+input('新风扇 ID').value = 'j7-fan';
+input('新风扇名称').value = 'J7 cooler';
+input('J7 PWM 极性').value = 'true';
+input('已核实 D1 和 J7 电气连接').checked = true;
+await button('预览 J7 设备树配置').events.click();
+assert.ok(calls.some(([name, args]) => name === 'hardware.op' && args.op === 'pwm_apply' && args.token === 'overlay-token'));
 let release;
-ctx.run = (name, args) => { calls.push([name, args]); return new Promise(resolve => { release = resolve; }); };
-let pending = draft.save.events.click();
-const beforeDuplicate = calls.length;
-await draft.save.events.click();
-assert.equal(calls.length, beforeDuplicate, 'pending create must not be replayed');
-assert.equal(draft.save.disabled, true);
-const persisted = { ...instance, id: draft.id };
-release({ result: { ok: true }, fan: { available: true, inventory: { instances: [persisted] },
-  items: [{ id: draft.id, pct: 60 }] } });
+applyHook = () => new Promise(resolve => { release = resolve; });
+const pending = button('预览并绑定 J7').events.click();
+await flush();
+await button('预览并绑定 J7').events.click();
+assert.equal(calls.filter(([name, args]) => name === 'hardware.op' && args.op === 'apply').length, 1, 'busy binding cannot submit duplicate writes');
+release();
 await pending;
-assert.equal(findButton(view, '保存实例').parentNode.parentNode.querySelectorAll('input')[0].disabled, true,
-  'saved draft becomes a persisted editor immediately');
-assert.equal(state.otherModule.keep, true, 'merging command result preserves other modules');
+applyHook = null;
+assert.ok(state.fan.inventory.instances.some(i => i.id === 'j7-fan' && i.enabled === false));
+assert.ok(root.textContent.includes('J7 cooler'), 'created instance must appear without waiting for telemetry');
+assert.ok(!('pwm' in request.fan), 'browser must not choose Linux PWM resource IDs');
+assert.equal(request.topology.bindings[0].connector, 'J7');
+const boundRow = all(root).filter(n => n.tagName === 'section' && n.textContent.includes('HAT 接口已绑定')).at(-1);
+const boundInputs = all(boundRow).filter(n => ['input', 'select'].includes(n.tagName));
+assert.equal(boundInputs.find(n => n.attributes['aria-label'] === 'PWM 调速方向').disabled, true);
+const boundName = boundInputs.find(n => n.attributes.type === 'text' && !n.disabled);
+boundName.value = 'Renamed cooler';
+await all(boundRow).find(n => n.tagName === 'button' && n.textContent === '保存实例').events.click();
+assert.equal(calls.at(-1)[1].instance.active_low, true);
+assert.deepEqual(calls.at(-1)[1].instance.pwm, { chip: 7, channel: 0 });
+assert.equal(all(boundRow).find(n => n.tagName === 'button' && n.textContent === '删除实例').disabled, true);
+hardware.pending_operation = true;
+await button('刷新硬件状态').events.click();
+assert.equal(button('预览并绑定 J7').disabled, true);
+hardware.pending_operation = false;
+hardware.board = { state: 'unknown_board', name: 'Unknown' };
+await button('刷新硬件状态').events.click();
+assert.equal(button('预览并绑定 J7').disabled, true);
+assert.ok(!all(root).some(n => n.tagName === 'option' && /radxa-|orangepi-/.test(n.value)), 'no stale Board-pin selector may survive');
 fanPage.unmount();
 
-// A sent write with no confirmation only triggers a read, not another create.
-state = { fan_pins: pinReady, fan: { available: true, inventory: { instances: [] }, items: [] } };
-view = fanPage.page(ctx); fanPage.mount(ctx); draft = newDraft(view);
-ctx.run = async (name, args) => { calls.push([name, args]); throw Object.assign(new Error('unknown'), { code: 'outcome_unknown' }); };
-ctx.cmd = async (name, args) => { calls.push([name, args]); return { fan: state.fan }; };
-await draft.save.events.click();
-assert.equal(calls.at(-1)[1].op, 'status');
-const afterUnknown = calls.length;
-await draft.save.events.click();
-assert.equal(calls.length, afterUnknown, 'unknown write must not invite a duplicate create');
-state = { fan_pins: pinReady, fan: { available: true, inventory: { instances: [{ ...instance, id: draft.id }] }, items: [] } };
-notify();
-assert.equal(findButton(view, '保存实例').parentNode.parentNode.querySelectorAll('input')[0].disabled, true,
-  'late authoritative state confirms and removes the unknown draft');
+// Late status replies cannot populate a replacement page.
+const originalCmd = ctx.cmd;
+let resolveOld;
+ctx.cmd = () => new Promise(resolve => { resolveOld = resolve; });
+root = fanPage.page(ctx); fanPage.mount(ctx);
 fanPage.unmount();
-
-// A delayed reply must not write to a newly mounted page, even with the same ctx.
-state = { fan_pins: pinReady, fan: { available: true, inventory: { instances: [] }, items: [] } };
-view = fanPage.page(ctx); fanPage.mount(ctx); draft = newDraft(view);
-ctx.run = () => new Promise(resolve => { release = resolve; });
-pending = draft.save.events.click();
-fanPage.unmount();
-state = { marker: 'new-page', fan_pins: pinReady, fan: { available: true, inventory: { instances: [] }, items: [] } };
-view = fanPage.page(ctx); fanPage.mount(ctx);
-release({ fan: { inventory: { instances: [persisted] } } });
-await pending;
-assert.equal(state.marker, 'new-page');
+ctx.cmd = originalCmd;
+state = { marker: 'replacement', fan: { available: true, inventory: { instances: [] }, items: [] } };
+root = fanPage.page(ctx); fanPage.mount(ctx);
+resolveOld({ hardware: { ...hardware, topology: { ...hardware.topology, hats: [] } } });
+await flush();
+assert.equal(state.marker, 'replacement');
 assert.equal(state.fan.inventory.instances.length, 0);
 fanPage.unmount();
-console.log('PASS: immediate create display, duplicate guard, unknown-outcome reconciliation, late response isolation');
+console.log('PASS: fan connector workflow, old pin controls removed, legacy preservation, disabled creation, busy/identity gating, bound parameter protection, late reply isolation');
