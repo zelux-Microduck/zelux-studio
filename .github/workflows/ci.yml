@@ -1,5 +1,7 @@
 name: ci
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -10,10 +12,11 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.11"}
       - run: find js -name '*.js' -print0 | xargs -0 -n1 node --check
-      - run: node --experimental-default-type=module tools/test-imu-management.mjs
-      - run: node --experimental-default-type=module tools/test-imu-management-dom.mjs
-      - run: node tools/test-servo-maintenance-entry.mjs
-      - run: node tools/test-servo-model-mapping.mjs
+      - name: Run every Studio regression (pad, servo, IMU, fan and HAT)
+        run: |
+          for test in tools/test-*.mjs; do
+            node --experimental-default-type=module "$test"
+          done
       - run: python tools/package.py
       - uses: actions/upload-artifact@v4
         with: {name: studio-package, path: dist/}
