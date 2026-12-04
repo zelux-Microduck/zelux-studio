@@ -1,5 +1,4 @@
-/* 摄像头页：拍照预览 + 跟随/录主人 + 识图问答 + 拍照历史。
-   后端没有视频流时这一页就是"拍照预览"，不伪造画面。 */
+/* 摄像头页：连续预览 + 跟随/录主人 + 识图问答 + 拍照历史。 */
 
 import {
   h, icon, btn, card, chip, fmt, get, DASH, switchEl, toast,
@@ -12,7 +11,6 @@ let qa = [];           // 最近 3 条问答（只在本页内存里）
 let shots = [];
 let busy = false;
 let previewing = false;
-let previewTimer = null;
 let previewEpoch = 0;
 
 export function page(ctx) {
@@ -27,11 +25,11 @@ export function page(ctx) {
   const stamp = h('div.cam-stamp', {}, '');
   const placeholder = h('div.cam-placeholder', {},
     h('strong', {}, '拍照预览'),
-    h('div', {}, '可拍照，或开启低帧率预览；预览每次采集完成后等待一秒，不保存到拍照历史。'));
+    h('div', {}, '可拍照，或开启 640×480 连续预览（目标 10 FPS）；预览不保存到拍照历史。'));
   const camView = h('div.cam-view', {}, viewImg, placeholder, camBadge, stamp);
 
   const shotBtn = btn('拍一张', { kind: 'primary', icon: 'camera', onClick: () => snapshot() });
-  const previewBtn = btn('开始低帧率预览', { onClick: () => togglePreview() });
+  const previewBtn = btn('开始实时预览', { onClick: () => togglePreview() });
   const lastInfo = h('div.hint-line', {}, '');
 
   const viewCard = card({ title: '画面', sub: '抓帧存盘，历史在右边' },
@@ -74,7 +72,7 @@ export function page(ctx) {
     h('div.page-head', {},
       h('div', {},
         h('h1.page-title', '摄像头'),
-        h('div.page-desc', '拍照、认人、识图问答。没有视频流也能用——每次拍一帧。')),
+        h('div.page-desc', '实时预览、拍照、认人、识图问答。')),
       h('div.page-head-actions', {}, btn('刷新历史', { icon: 'refresh', onClick: () => loadShots() }))),
     h('div.cam-layout', {},
       h('div.stack', {}, viewCard),
@@ -91,12 +89,14 @@ export function page(ctx) {
 
 export function mount(ctx) {
   ctxRef = ctx;
+  document.addEventListener('visibilitychange', previewVisibility);
   unsub = ctx.store.subscribe(() => paint(ctx));
   paint(ctx);
   loadShots();
 }
 
 export function unmount() {
+  document.removeEventListener('visibilitychange', previewVisibility);
   stopPreview();
   if (unsub) unsub();
   unsub = null;
@@ -108,6 +108,7 @@ export function unmount() {
 
 /* ---------------------------------------------------------------- 状态 */
 function paint(ctx) {
+  if (previewing && !ctx.link.online) stopPreview();
   const st = ctx.state() || {};
   const v = st.vision || {};
   const online = v.camera === 'online';
@@ -137,36 +138,40 @@ function paint(ctx) {
 
 /* ---------------------------------------------------------------- 拍照 */
 function stopPreview() {
-  previewing = false;
   previewEpoch += 1;
-  if (previewTimer !== null) clearTimeout(previewTimer);
-  previewTimer = null;
-  if (el.previewBtn) el.previewBtn.textContent = '开始低帧率预览';
+  if (previewing && el.viewImg) {
+    el.viewImg.onerror = null;
+    el.viewImg.onload = null;
+    el.viewImg.removeAttribute('src');
+    el.viewImg.hidden = true;
+    el.placeholder.hidden = false;
+  }
+  previewing = false;
+  if (el.previewBtn) el.previewBtn.textContent = '开始实时预览';
+}
+
+function previewVisibility() {
+  if (document.hidden) { stopPreview(); if (ctxRef) paint(ctxRef); }
 }
 
 function togglePreview() {
   if (previewing) { stopPreview(); if (ctxRef) paint(ctxRef); return; }
-  if (!ctxRef || busy) return;
+  if (!ctxRef || busy || !ctxRef.link.online || document.hidden) return;
   previewing = true;
   el.previewBtn.textContent = '停止预览';
-  const epoch = ++previewEpoch;
   const ctx = ctxRef;
-  async function frame() {
-    if (!previewing || epoch !== previewEpoch || ctxRef !== ctx) return;
-    if (document.hidden || !ctx.link.online) { stopPreview(); paint(ctx); return; }
-    try {
-      const result = await ctx.run('vision.op', { op: 'preview' }, { timeout: 20000 });
-      if (!previewing || epoch !== previewEpoch || ctxRef !== ctx) return;
-      showShot(result?.url, '低帧率预览');
-      previewTimer = setTimeout(frame, 1000);
-    } catch {
-      if (epoch === previewEpoch && ctxRef === ctx) stopPreview();
-    } finally {
-      if (ctxRef === ctx) paint(ctx);
-    }
-  }
+  const epoch = ++previewEpoch;
+  el.viewImg.onerror = () => {
+    if (!previewing || previewEpoch !== epoch || ctxRef !== ctx) return;
+    stopPreview();
+    ctx.toast('连续预览中断或摄像头被占用，请停止其他采集后重试；需配套更新 Agent 和驱动。', 'error');
+    if (ctxRef === ctx) paint(ctx);
+  };
+  el.viewImg.hidden = false;
+  el.placeholder.hidden = true;
+  el.stamp.textContent = '连续预览 · 640×480 · 目标 10 FPS';
+  el.viewImg.src = `/api/camera/stream?t=${Date.now()}`;
   paint(ctx);
-  frame();
 }
 
 async function snapshot() {
@@ -192,9 +197,10 @@ async function snapshot() {
 
 function showShot(url, name) {
   if (!url) return;
+  if (previewing) { stopPreview(); if (ctxRef) paint(ctxRef); }
   el.viewImg.src = `${url}?t=${Date.now()}`;
   el.viewImg.hidden = false;
-  el.placeholder.style.display = 'none';
+  el.placeholder.hidden = true;
   el.stamp.textContent = name ? `${name} · ${fmt.clock(Date.now() / 1000)}` : fmt.clock(Date.now() / 1000);
 }
 
