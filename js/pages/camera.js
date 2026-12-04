@@ -11,6 +11,9 @@ let el = {};
 let qa = [];           // 最近 3 条问答（只在本页内存里）
 let shots = [];
 let busy = false;
+let previewing = false;
+let previewTimer = null;
+let previewEpoch = 0;
 
 export function page(ctx) {
   ctxRef = ctx;
@@ -24,15 +27,16 @@ export function page(ctx) {
   const stamp = h('div.cam-stamp', {}, '');
   const placeholder = h('div.cam-placeholder', {},
     h('strong', {}, '拍照预览'),
-    h('div', {}, '后端还没有视频流。点「拍一张」，用摄像头抓一帧存到设备上。'));
+    h('div', {}, '可拍照，或开启低帧率预览；预览每次采集完成后等待一秒，不保存到拍照历史。'));
   const camView = h('div.cam-view', {}, viewImg, placeholder, camBadge, stamp);
 
   const shotBtn = btn('拍一张', { kind: 'primary', icon: 'camera', onClick: () => snapshot() });
+  const previewBtn = btn('开始低帧率预览', { onClick: () => togglePreview() });
   const lastInfo = h('div.hint-line', {}, '');
 
   const viewCard = card({ title: '画面', sub: '抓帧存盘，历史在右边' },
     camView,
-    h('div.row-between', { style: { marginTop: '10px' } }, lastInfo, shotBtn));
+    h('div.row-between', { style: { marginTop: '10px' } }, lastInfo, previewBtn, shotBtn));
 
   /* ---------------- 跟随 / 主人 ---------------- */
   const followSwitch = switchEl(false, (on) => setFollow(on), { label: '视觉跟随' });
@@ -77,7 +81,7 @@ export function page(ctx) {
       h('div.stack', {}, ownerCard, askCard, shotsCard)));
 
   el = {
-    viewImg, placeholder, camBadge, stamp, shotBtn, lastInfo,
+    viewImg, placeholder, camBadge, stamp, shotBtn, previewBtn, lastInfo,
     followSwitch, followReason, ownerText, ownerList, question, qaList,
     shotGrid, shotCount,
   };
@@ -93,6 +97,7 @@ export function mount(ctx) {
 }
 
 export function unmount() {
+  stopPreview();
   if (unsub) unsub();
   unsub = null;
   ctxRef = null;
@@ -110,7 +115,7 @@ function paint(ctx) {
   el.camBadge.replaceChildren(
     icon('camera', 12),
     h('span', { class: online ? 'ok' : 'bad', style: { color: online ? '#4FE3B7' : '#FF8A8E' } },
-      online ? 'CAM 就绪' : 'CAM 离线'));
+      online ? 'CAM 就绪' : v.camera === 'unknown' ? 'CAM 待验证' : 'CAM 离线'));
   el.followSwitch.setAttribute('aria-checked', v.following ? 'true' : 'false');
   el.followSwitch.disabled = !ctx.link.online;
   el.followReason.textContent = v.follow_reason || (v.follow_target ? `目标：${v.follow_target}` : '');
@@ -123,13 +128,47 @@ function paint(ctx) {
 
   if (v.camera_reason) el.lastInfo.textContent = v.camera_reason;
   else if (v.last_shot) el.lastInfo.textContent = `最近一张：${v.last_shot}`;
-  else el.lastInfo.textContent = online ? '摄像头就绪，可以拍' : '摄像头没就绪';
+  else el.lastInfo.textContent = online ? '摄像头就绪，可以拍' : v.camera === 'unknown' ? '尚未采集验证，可点击拍照或预览' : '摄像头没就绪';
 
-  el.shotBtn.disabled = busy || !ctx.link.online;
+  el.shotBtn.disabled = busy || previewing || !ctx.link.online;
+  el.previewBtn.disabled = !ctx.link.online;
   el.shotCount.textContent = v.shots === undefined ? '' : `${v.shots} 张`;
 }
 
 /* ---------------------------------------------------------------- 拍照 */
+function stopPreview() {
+  previewing = false;
+  previewEpoch += 1;
+  if (previewTimer !== null) clearTimeout(previewTimer);
+  previewTimer = null;
+  if (el.previewBtn) el.previewBtn.textContent = '开始低帧率预览';
+}
+
+function togglePreview() {
+  if (previewing) { stopPreview(); if (ctxRef) paint(ctxRef); return; }
+  if (!ctxRef || busy) return;
+  previewing = true;
+  el.previewBtn.textContent = '停止预览';
+  const epoch = ++previewEpoch;
+  const ctx = ctxRef;
+  async function frame() {
+    if (!previewing || epoch !== previewEpoch || ctxRef !== ctx) return;
+    if (document.hidden || !ctx.link.online) { stopPreview(); paint(ctx); return; }
+    try {
+      const result = await ctx.run('vision.op', { op: 'preview' }, { timeout: 20000 });
+      if (!previewing || epoch !== previewEpoch || ctxRef !== ctx) return;
+      showShot(result?.url, '低帧率预览');
+      previewTimer = setTimeout(frame, 1000);
+    } catch {
+      if (epoch === previewEpoch && ctxRef === ctx) stopPreview();
+    } finally {
+      if (ctxRef === ctx) paint(ctx);
+    }
+  }
+  paint(ctx);
+  frame();
+}
+
 async function snapshot() {
   const ctx = ctxRef;
   if (!ctx || busy) return;
@@ -138,13 +177,16 @@ async function snapshot() {
   el.shotBtn.replaceChildren(h('span.spin'), h('span', {}, '拍…'));
   try {
     const res = await ctx.run('vision.op', { op: 'snapshot' }, { timeout: 20000 });
+    if (ctxRef !== ctx) return;
     showShot(res?.url, res?.name);
     ctx.toast(`拍好了：${res?.name || ''}`, 'ok', 2400);
     loadShots();
   } catch { /* 已提示 */ } finally {
     busy = false;
-    el.shotBtn.replaceChildren(icon('camera', 15), h('span', {}, '拍一张'));
-    if (ctxRef) paint(ctxRef);
+    if (ctxRef === ctx) {
+      el.shotBtn.replaceChildren(icon('camera', 15), h('span', {}, '拍一张'));
+      paint(ctxRef);
+    }
   }
 }
 
