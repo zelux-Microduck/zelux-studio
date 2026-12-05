@@ -41,9 +41,19 @@ assert.equal(restart.disabled, false);
 await restart.events.click();
 assert.equal(calls[1][0], 'imu.model_restart');
 assert.equal(calls[1][1].mechanically_supported, true);
+state = { ...state, catalog: { ...state.catalog, revision: 'r2', models: [state.catalog.models[0],
+  { id: 'qingmu-b1', supported: true, compatible: true, calibration_supported: true,
+    sensor_axes: ['back', 'right', 'up'] }] } };
+component.paint(state);
+assert.equal(Boolean(select.children[1].disabled), false);
+select.value = 'qingmu-b1';
+await save.events.click();
+assert.equal(calls[2][0], 'imu.model_select');
+assert.equal(calls[2][1].model, 'qingmu-b1');
+assert.equal(calls[2][1].expected, 'r2');
 component.paint({ ...state, available: false });
 assert.equal(save.disabled, true);
 assert.equal(restart.disabled, true);
 component.dispose();
-console.log('PASS: IMU DOM controls, confirmation, B1 block and command payloads');
+console.log('PASS: IMU DOM controls, old-runtime B1 block, supported B1 selection and command payloads');
 

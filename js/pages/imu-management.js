@@ -38,7 +38,7 @@ export function createImuManagement(ctx) {
     row('标定状态', calibrationStatus), calibrationSteps, calibrationResult,
     h('div.row', { style: { marginTop: '10px', gap: '8px', flexWrap: 'wrap' } },
       calibrationStart, calibrationCapture, calibrationSolve, calibrationSave, calibrationClear),
-    h('p.hint-line', '标定用 robotd 状态流的重力向量，通过立正、前后倾、左右倾五个姿态解算“当前 IMU 坐标到机体坐标”的三维修正；不直接读取串口。运行姿态使用“型号标称安装映射 + 标定修正”，标定后由 robotd 应用完整组合旋转。保存后需重启 robotd；B1 驱动与标定当前不可用。'));
+    h('p.hint-line', '标定用 robotd 状态流的重力向量，通过立正、前后倾、左右倾五个姿态解算“当前 IMU 坐标到机体坐标”的三维修正；不直接读取串口。运行姿态使用“型号标称安装映射 + 标定修正”，标定后由 robotd 应用完整组合旋转。保存后需重启 robotd；A1/B1 共用总线 ID 200，只能安装其中一个，是否可用以配套 robotd 型号目录为准。'));
 
   function describe() {
     const model = current.catalog?.models?.find(m => m.id === select.value);
