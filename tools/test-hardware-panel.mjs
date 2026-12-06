@@ -6,6 +6,7 @@ class Element {
   append(...nodes) { for (const node of nodes) { node.parentNode = this; this.children.push(node); } }
   replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
   addEventListener(name, fn) { this.events[name] = fn; }
+  reportValidity() { return true; }
   setAttribute(key, val) { this.attributes[key] = val; }
   set textContent(val) { this.text = String(val); this.children = []; }
   get textContent() { return (this.text || '') + this.children.map(n => n.textContent).join(''); }
@@ -95,9 +96,29 @@ const fanSource = await readFile(new URL('../js/pages/fan.js', import.meta.url),
 assert.ok(fanSource.includes("section: 'fan'"), 'fan page must host the connector configuration');
 assert.ok(!/PWM 物理引脚|待配置 PWM|测速 GPIO（可选）|pwm_setup_preview|instance_create/.test(fanSource), 'old direct-pin and raw GPIO configuration must be removed');
 const hardwarePage = await import('../js/pages/hardware.js');
-const page = hardwarePage.page(ctx);
+let speaker = { available: true, volume: 50, muted: false, line_balanced: true, can_test: true };
+const page = hardwarePage.page({ ...ctx, cmd: async (name, args) => {
+  if (!args.op.startsWith('speaker_')) return ctx.cmd(name, args);
+  calls.push([name, args]);
+  if (args.op === 'speaker_volume') speaker = { ...speaker, volume: args.volume };
+  if (args.op === 'speaker_mute') speaker = { ...speaker, muted: args.muted, can_test: !args.muted };
+  return { speaker: { ...speaker, ...(args.op === 'speaker_test' ? { test_played: true } : {}) } };
+} });
 assert.ok(page.textContent.includes('HAT 扩展板'));
 assert.ok(all(page).some(node => node.attributes['aria-label'] === 'HAT 型号'));
 assert.ok(!all(page).some(node => node.attributes['aria-label'] === 'HAT 接口'));
+const audioButton = label => all(page).find(node => node.tagName === 'button' && node.textContent === label);
+const volume = all(page).find(node => node.attributes['aria-label'] === '扬声器音量百分比');
+assert.equal(audioButton('播放测试音').disabled, true);
+await audioButton('刷新状态').events.click();
+assert.equal(volume.value, 50);
+volume.value = '35';
+await audioButton('设置音量').events.click();
+assert.deepEqual(calls.at(-1), ['hardware.op', { op: 'speaker_volume', volume: 35 }]);
+await audioButton('静音').events.click();
+assert.equal(audioButton('播放测试音').disabled, true);
+await audioButton('取消静音').events.click();
+await audioButton('播放测试音').events.click();
+assert.ok(page.textContent.includes('请确认实体扬声器是否出声'));
 hardwarePage.unmount();
 console.log('PASS: detected Board read-only, D1 J5/J6/J7/J8 catalog, non-PWM write/draft rejection, explicit polarity, overlay token envelope, unknown-board gating');
