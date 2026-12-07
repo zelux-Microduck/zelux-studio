@@ -15,7 +15,8 @@ const all = node => [node, ...node.children.flatMap(all)];
 globalThis.Node = Element;
 globalThis.document = { createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag),
   createTextNode: text => { const node = new Element('#text'); node.textContent = text; return node; }, getElementById: () => null };
-globalThis.window = { confirm: () => true };
+let confirmation = '';
+globalThis.window = { confirm: message => { confirmation = message; return true; } };
 const { createHardwarePanel } = await import('../js/hardware-panel.js');
 const calls = [];
 let state = { board: { id: 'orangepi-zero3w', name: 'Orange Pi Zero 3W', state: 'acceptance_pending', status: 'manual' },
@@ -23,7 +24,7 @@ let state = { board: { id: 'orangepi-zero3w', name: 'Orange Pi Zero 3W', state: 
   topology: { schema: 'zelux.hardware-topology/v1', hats: [], bindings: [] }, resolved: [] };
 let request;
 // Protocol fixture: keep Studio tests independent of sibling checkout locations.
-const d1 = { ...state.catalog[0], connectors: Object.fromEntries([
+const d1 = { ...state.catalog[0], speaker: { codec: 'tlv320aic3104' }, connectors: Object.fromEntries([
   ['J5', 'i2c', 'sda', 3, 'scl', 5], ['J6', 'gpio-pair', 'io1', 7, 'io2', 29],
   ['J7', 'fan-pwm-with-optional-tach', 'tach', 24, 'pwm', 21], ['J8', 'gpio-pair', 'io1', 19, 'io2', 23]
 ].map(([key, usage, first, pin3, second, pin4]) => [key, { usage: [usage], electrical: '3.3V；须核验实物接线',
@@ -50,6 +51,7 @@ assert.ok(all(panel.el).filter(n => n.tagName === 'select').every(n => !/主控|
 assert.equal(input('HAT 型号').children[0].textContent, 'D1');
 await button('预览并添加 HAT').events.click();
 assert.equal(state.topology.hats[0].profile_id, 'elec-rpi-robot-hat-d1');
+assert.match(confirmation, /准备扬声器驱动/);
 assert.ok(!('board_id' in request.topology));
 assert.ok(!all(panel.el).some(n => n.attributes['aria-label'] === 'HAT 接口'), 'HAT page must not duplicate fan binding controls');
 for (const key of ['J5', 'J6', 'J7', 'J8']) assert.ok(panel.el.textContent.includes(key), `HAT page must describe ${key}`);
@@ -102,6 +104,7 @@ const page = hardwarePage.page({ ...ctx, cmd: async (name, args) => {
   calls.push([name, args]);
   if (args.op === 'speaker_volume') speaker = { ...speaker, volume: args.volume };
   if (args.op === 'speaker_mute') speaker = { ...speaker, muted: args.muted, can_test: !args.muted };
+  if (args.op === 'speaker_retry') speaker = { available: false, deployment: 'queued', reason: '等待系统准备' };
   return { speaker: { ...speaker, ...(args.op === 'speaker_test' ? { test_played: true } : {}) } };
 } });
 assert.ok(page.textContent.includes('HAT 扩展板'));
@@ -120,5 +123,27 @@ assert.equal(audioButton('播放测试音').disabled, true);
 await audioButton('取消静音').events.click();
 await audioButton('播放测试音').events.click();
 assert.ok(page.textContent.includes('请确认实体扬声器是否出声'));
+speaker = { available: false, deployment: 'error', reason: '缺少匹配的内核头文件' };
+await audioButton('刷新状态').events.click();
+assert.ok(page.textContent.includes('缺少匹配的内核头文件'));
+assert.equal(audioButton('播放测试音').disabled, true);
+assert.equal(audioButton('重试扬声器部署').hidden, false);
+const realTimeout = globalThis.setTimeout, realClear = globalThis.clearTimeout;
+let poll = null;
+globalThis.setTimeout = fn => { poll = fn; return 42; };
+globalThis.clearTimeout = () => { poll = null; };
+await audioButton('重试扬声器部署').events.click();
+assert.deepEqual(calls.at(-1), ['hardware.op', { op: 'speaker_retry' }]);
+assert.equal(audioButton('重试扬声器部署').hidden, true);
+speaker = { available: false, deployment: 'reboot_required', reason: '扬声器驱动已准备好。请重启主控。' };
+await poll();
+assert.ok(page.textContent.includes('请重启主控'));
+assert.equal(poll, null);
+speaker = { available: false, deployment: 'preparing', reason: '正在准备驱动' };
+await audioButton('刷新状态').events.click();
+assert.ok(poll);
 hardwarePage.unmount();
+assert.equal(poll, null);
+globalThis.setTimeout = realTimeout;
+globalThis.clearTimeout = realClear;
 console.log('PASS: detected Board read-only, D1 J5/J6/J7/J8 catalog, non-PWM write/draft rejection, explicit polarity, overlay token envelope, unknown-board gating');

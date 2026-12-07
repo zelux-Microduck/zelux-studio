@@ -5,6 +5,7 @@ let speaker = null;
 
 function createSpeaker(ctx) {
   let state = null, busy = false, disposed = false;
+  let poll = null, refreshPending = false;
   const status = h('div.hint-line', { role: 'status' }, '正在读取扬声器状态…');
   const volume = h('input.input', { type: 'number', min: 0, max: 100, step: 1, 'aria-label': '扬声器音量百分比' });
   const apply = btn('设置音量', { onClick: () => {
@@ -15,17 +16,25 @@ function createSpeaker(ctx) {
   const mute = btn('静音', { onClick: () => request('speaker_mute', { muted: !state?.muted }) });
   const test = btn('播放测试音', { onClick: () => request('speaker_test') });
   const refresh = btn('刷新状态', { onClick: () => request('speaker_status') });
+  const retry = btn('重试扬声器部署', { onClick: () => request('speaker_retry') });
 
   function controls() {
     const unavailable = busy || !state?.available;
     volume.disabled = apply.disabled = mute.disabled = unavailable;
     test.disabled = unavailable || !state?.can_test;
     refresh.disabled = busy;
+    retry.hidden = state?.deployment !== 'error';
+    retry.disabled = busy || retry.hidden;
     mute.textContent = state?.muted ? '取消静音' : '静音';
   }
 
   async function request(op, args = {}) {
-    if (busy || disposed) return;
+    if (disposed) return;
+    if (busy) {
+      if (op === 'speaker_status') refreshPending = true;
+      return;
+    }
+    clearTimeout(poll);
     busy = true;
     controls();
     try {
@@ -54,15 +63,23 @@ function createSpeaker(ctx) {
       }
     } finally {
       busy = false;
-      if (!disposed) controls();
+      if (!disposed) {
+        controls();
+        if (refreshPending) {
+          refreshPending = false;
+          void request('speaker_status');
+        } else if (['queued', 'preparing'].includes(state?.deployment)) {
+          poll = setTimeout(() => request('speaker_status'), 2500);
+        }
+      }
     }
   }
 
   controls();
   return {
-    el: card({ title: '板载扬声器' }, status, h('div.row', {}, h('label', {}, '音量 (%) ', volume), apply, mute, test, refresh)),
+    el: card({ title: '板载扬声器' }, status, h('div.row', {}, h('label', {}, '音量 (%) ', volume), apply, mute, test, refresh, retry)),
     refresh: () => request('speaker_status'),
-    dispose() { disposed = true; },
+    dispose() { disposed = true; clearTimeout(poll); },
   };
 }
 

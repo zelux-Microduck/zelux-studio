@@ -33,7 +33,9 @@ export function createHardwarePanel(ctx, { section = 'hats', onState = () => {} 
     const topology = { schema: 'zelux.hardware-topology/v1', hats: [{ id: 'hat-1', profile_id: model.value,
       name: hatName.value.trim(),
       upstream: { board_header: 'main-40pin', wiring: 'standard' } }], bindings: [] };
-    await commit({ topology }, '确认实际 PCB 是 D1，且标准插接方向正确？添加 HAT 不启用任何输出。');
+    const preparesSpeaker = state?.board?.id === 'orangepi-zero3w' && selectedProfile()?.speaker;
+    await commit({ topology }, '确认实际 PCB 是 D1，且标准插接方向正确？' +
+      (preparesSpeaker ? '支持自动部署的系统会准备扬声器驱动，可能需要重启主控。' : ''));
   }) });
   const removeHatBtn = btn('预览并移除 HAT', { onClick: () => work(async () => {
     await commit({ topology: { schema: 'zelux.hardware-topology/v1', hats: [], bindings: [] } },
@@ -160,7 +162,7 @@ export function createHardwarePanel(ctx, { section = 'hats', onState = () => {} 
     mapping.textContent = JSON.stringify(fanMode ? preview.plan : { hats: preview.plan?.topology?.hats }, null, 2);
     if (!window.confirm(question + '\n请先核对页面中的映射预览。')) return;
     await ctx.run('hardware.op', { op: 'apply', token: preview.token, confirm: true });
-    if (!disposed) { toast('硬件配置已保存，未自动启用新输出。', 'ok'); await refresh(); }
+    if (!disposed) { toast('硬件配置已保存。', 'ok'); await refresh(); }
   }
   async function work(task) {
     if (busy || disposed) return;
