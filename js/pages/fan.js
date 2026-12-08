@@ -313,7 +313,7 @@ function readInstance(instance, fields) {
   return {
     id: value('id'),
     name: value('name'),
-    driver_id: instance.driver_id || 'zelux.fan.radxa-pwm',
+    driver_id: instance.driver_id,
     enabled: instance.enabled !== false,
     pwm: instance.pwm,
     pwm_pin: instance.pwm_pin,

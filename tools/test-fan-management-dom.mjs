@@ -38,7 +38,7 @@ const instance = { id: 'main', name: 'Main', driver_id: 'zelux.fan.radxa-pwm', e
 let state = { fan: { available: true, mode: 'auto', inventory: { instances: [instance] },
   items: [{ id: 'main', pct: 60, control_mode: 'auto' }] } };
 let hardware = { board: { id: 'orangepi-zero3w', name: 'Orange Pi Zero 3W', state: 'acceptance_pending' },
-  catalog: [{ id: 'elec-rpi-robot-hat-d1', brand: 'elec_RPI_Robot_HAT', model: 'D1' }],
+  catalog: [{ id: 'elec-rpi-robot-hat-d1', brand: 'elec_RPI_Robot_HAT', model: 'D1', connectors: { J7: { usage: ['fan-pwm-with-optional-tach'] } } }],
   topology: { schema: 'zelux.hardware-topology/v1', hats: [], bindings: [] }, resolved: [] };
 let request, applyHook = null;
 const ctx = { link: { online: true }, state: () => state,
@@ -86,8 +86,8 @@ assert.equal(input('HAT 型号'), undefined, 'fan page must not manage HAT model
 assert.equal(input('待配置 PWM 物理引脚'), undefined);
 assert.equal(input('PWM 物理引脚'), undefined);
 assert.equal(button('添加风扇实例'), undefined, 'raw pin based creation must be replaced');
-assert.equal(button('预览并绑定 J7').disabled, true, 'missing HAT must block binding');
-assert.ok(root.textContent.includes('请先到左栏 HAT 扩展板页面添加 D1'));
+assert.equal(button('预览并绑定所选接口').disabled, true, 'missing HAT must block binding');
+assert.ok(root.textContent.includes('请先到 HAT 扩展板页面挂载扩展板'));
 const firstRange = root.querySelectorAll('input').find(n => n.attributes.type === 'range');
 const nameInput = root.querySelectorAll('input').find(n => n.attributes.type === 'text' && !n.disabled);
 nameInput.value = 'unsaved local edit';
@@ -116,19 +116,19 @@ ctx.link.online = true;
 // HAT is managed elsewhere; only its connector is selected here.
 hardware.topology.hats = [{ id: 'hat-1', profile_id: 'elec-rpi-robot-hat-d1', upstream: { board_header: 'main-40pin', wiring: 'standard' } }];
 await button('刷新硬件状态').events.click();
-assert.equal(button('预览并绑定 J7').disabled, false);
+assert.equal(button('预览并绑定所选接口').disabled, false);
 assert.equal(input('HAT 接口').value, 'J7');
 input('新风扇 ID').value = 'j7-fan';
 input('新风扇名称').value = 'J7 cooler';
-input('J7 PWM 极性').value = 'true';
-input('已核实 D1 和 J7 电气连接').checked = true;
-await button('预览 J7 设备树配置').events.click();
+input('PWM 极性').value = 'true';
+input('已核实接口电气连接').checked = true;
+await button('预览所选接口设备树').events.click();
 assert.ok(calls.some(([name, args]) => name === 'hardware.op' && args.op === 'pwm_apply' && args.token === 'overlay-token'));
 let release;
 applyHook = () => new Promise(resolve => { release = resolve; });
-const pending = button('预览并绑定 J7').events.click();
+const pending = button('预览并绑定所选接口').events.click();
 await flush();
-await button('预览并绑定 J7').events.click();
+await button('预览并绑定所选接口').events.click();
 assert.equal(calls.filter(([name, args]) => name === 'hardware.op' && args.op === 'apply').length, 1, 'busy binding cannot submit duplicate writes');
 release();
 await pending;
@@ -148,11 +148,11 @@ assert.deepEqual(calls.at(-1)[1].instance.pwm, { chip: 7, channel: 0 });
 assert.equal(all(boundRow).find(n => n.tagName === 'button' && n.textContent === '删除实例').disabled, true);
 hardware.pending_operation = true;
 await button('刷新硬件状态').events.click();
-assert.equal(button('预览并绑定 J7').disabled, true);
+assert.equal(button('预览并绑定所选接口').disabled, true);
 hardware.pending_operation = false;
 hardware.board = { state: 'unknown_board', name: 'Unknown' };
 await button('刷新硬件状态').events.click();
-assert.equal(button('预览并绑定 J7').disabled, true);
+assert.equal(button('预览并绑定所选接口').disabled, true);
 assert.ok(!all(root).some(n => n.tagName === 'option' && /radxa-|orangepi-/.test(n.value)), 'no stale Board-pin selector may survive');
 fanPage.unmount();
 

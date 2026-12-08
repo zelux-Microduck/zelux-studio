@@ -56,6 +56,8 @@ assert.ok(!('board_id' in request.topology));
 assert.ok(!all(panel.el).some(n => n.attributes['aria-label'] === 'HAT 接口'), 'HAT page must not duplicate fan binding controls');
 for (const key of ['J5', 'J6', 'J7', 'J8']) assert.ok(panel.el.textContent.includes(key), `HAT page must describe ${key}`);
 assert.ok(!calls.some(([name]) => name === 'fan.op'), 'HAT management page must not fetch the fan inventory');
+assert.ok(calls.some(([, args]) => args.op === 'catalog'));
+assert.ok(!calls.some(([, args]) => args.op === 'status'), 'catalog browsing must not trigger runtime PWM probing');
 panel.dispose();
 panel = createHardwarePanel(ctx, { section: 'fan' });
 await panel.refresh();
@@ -64,31 +66,69 @@ assert.deepEqual(input('HAT 接口').children.map(node => node.value), ['J5', 'J
 for (const key of ['J5', 'J6', 'J8']) {
   input('HAT 接口').value = key;
   input('HAT 接口').events.change();
-  assert.equal(button('预览并绑定 J7').disabled, true, `${key} must not be treated as a PWM fan port`);
+  assert.equal(button('预览并绑定所选接口').disabled, true, `${key} must not be treated as a PWM fan port`);
   assert.ok(input('接口能力与接线').textContent.includes(`${key}.3`));
   const count = calls.length;
-  await button('预览并绑定 J7').events.click();
+  await button('预览并绑定所选接口').events.click();
   await button('仅保存草稿（不生效）').events.click();
   assert.equal(calls.length, count, 'unsupported ports must not send binding or draft writes');
 }
 input('HAT 接口').value = 'J7';
 input('HAT 接口').events.change();
 const before = calls.length;
-await button('预览并绑定 J7').events.click();
+await button('预览并绑定所选接口').events.click();
 assert.equal(calls.length, before, 'new fan must not guess PWM polarity');
-input('J7 PWM 极性').value = 'true';
-input('已核实 D1 和 J7 电气连接').checked = true;
-await button('预览并绑定 J7').events.click();
+input('PWM 极性').value = 'true';
+input('已核实接口电气连接').checked = true;
+await button('预览并绑定所选接口').events.click();
 assert.equal(request.fan.active_low, true);
 assert.equal(request.topology.bindings[0].connector, 'J7');
 assert.ok(!('pwm' in request.fan), 'browser must not supply Linux resource numbers for HAT binding');
-await button('预览 J7 设备树配置').events.click();
+await button('预览所选接口设备树').events.click();
 assert.ok(calls.some(([, args]) => args.op === 'pwm_apply' && args.token === 'overlay-token' && args.confirm));
 state.board = { state: 'unknown_board', name: '未知主控' };
 await panel.refresh();
-assert.equal(button('预览并绑定 J7').disabled, true);
+assert.equal(button('预览并绑定所选接口').disabled, true);
 assert.equal(button('预览并添加 HAT'), undefined);
 panel.dispose();
+// Alternate catalog, two independent fan connectors, and no D1-specific pin names.
+const saved = structuredClone(state);
+const other = { id: 'fixture-board', brand: 'Fixture', model: 'Cooling Duo',
+  upstream: { header: 'main-40pin', reference: 'HOST' },
+  connectors: { M1: d1.connectors.J7, M2: d1.connectors.J7 } };
+state = { ...saved, board: { state: 'recognized' }, catalog: [d1, other],
+  topology: { ...saved.topology, hats: [], bindings: [] } };
+panel = createHardwarePanel(ctx);
+await panel.refresh();
+input('HAT 品牌').value = other.brand;
+input('HAT 品牌').events.change();
+assert.equal(input('HAT 型号').value, other.id);
+await button('预览并添加 HAT').events.click();
+assert.equal(request.topology.hats[0].profile_id, other.id);
+panel.dispose();
+const first = { device_id: 'keep-me', hat_id: state.topology.hats[0].id, connector: 'M1',
+  usage: 'fan-pwm-with-optional-tach', tach: false };
+state.topology.bindings = [first];
+panel = createHardwarePanel(ctx, { section: 'fan' });
+await panel.refresh();
+input('HAT 接口').value = 'M2';
+input('HAT 接口').events.change();
+input('新风扇 ID').value = 'second';
+input('PWM 极性').value = 'true';
+input('已核实接口电气连接').checked = true;
+await button('预览并绑定所选接口').events.click();
+assert.deepEqual(request.topology.bindings[0], first);
+assert.equal(request.topology.bindings[1].connector, 'M2');
+await button('预览所选接口设备树').events.click();
+assert.ok(calls.some(([, args]) => args.op === 'pwm_preview' && args.device_id === 'second'));
+await button('预览并解绑所选接口').events.click();
+assert.deepEqual(request.topology.bindings, [first]);
+state.catalog = [{ ...other, connectors: undefined }];
+await panel.refresh();
+assert.equal(input('HAT 接口').children.length, 0, 'a missing connector catalog must not invent a port');
+assert.equal(button('预览并绑定所选接口').disabled, true);
+panel.dispose();
+state = saved;
 const route = ROUTES.find(route => route.path === '/hardware');
 assert.equal(route.title, 'HAT 扩展板');
 assert.equal(route.file, 'hardware');
