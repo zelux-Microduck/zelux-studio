@@ -25,6 +25,22 @@ assert.equal(calls[0][1].op, 'take');
 assert.equal(calls[0][1].supported, true, 'explicit support confirmation reaches transport');
 console.log('PASS: servo maintenance entry confirmation and cancellation');
 
+const centerEntry = source.slice(source.indexOf('async function centerServos('), source.indexOf('async function undoCenter('));
+const centerContext = vm.createContext({ session: () => true });
+vm.runInContext(centerEntry, centerContext);
+const centerCalls = [];
+let centerConfirmations = 0;
+await centerContext.centerServos({
+  async run(name, args) {
+    centerCalls.push([name, args.ids]);
+    throw new Error('7 号舵机位置超出中位校准范围');
+  },
+  confirm() { centerConfirmations++; return true; },
+}, [7]);
+assert.deepEqual(centerCalls, [['servo.center_plan', [7]]]);
+assert.equal(centerConfirmations, 0);
+console.log('PASS: center preview failure uses the error-reporting command and stops before confirmation');
+
 // Repeated telemetry must keep the focused takeover action, not recreate it.
 const paint = source.slice(source.indexOf('function paintTakeover'), source.indexOf('async function take'));
 assert.ok(paint);

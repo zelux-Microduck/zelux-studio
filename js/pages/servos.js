@@ -242,7 +242,7 @@ function pose(name) {
 async function centerServos(ctx, ids) {
   if (!session(ctx)) { toast('先接管总线', 'warn'); return; }
   try {
-    const plan = await ctx.cmd('servo.center_plan', { ids }, { timeout: 20000 });
+    const plan = await ctx.run('servo.center_plan', { ids }, { timeout: 20000 });
     const rows = plan?.rows || [];
     const large = rows.filter((r) => Math.abs(Number(r.diff_deg)) > Number(plan.warning_deg || 30));
     const summary = rows.map((r) => `${r.id}号 ${r.pos} → 2048（${r.diff_deg > 0 ? '+' : ''}${r.diff_deg}°）`).join('\n');
