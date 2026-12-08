@@ -29,13 +29,13 @@ export function createHardwarePanel(ctx, { section = 'hats', onState = () => {} 
   const field = (label, input) => h('label.fan-field', {}, h('span', label), input);
   const refreshBtn = btn('刷新硬件状态', { onClick: refresh });
   const addHatBtn = btn('预览并添加 HAT', { onClick: () => work(async () => {
-    if (!model.value) throw new Error('请选择 D1 型号');
+    const profile = selectedProfile();
+    if (!profile) throw new Error('请选择 HAT 型号');
     const topology = { schema: 'zelux.hardware-topology/v1', hats: [{ id: 'hat-1', profile_id: model.value,
       name: hatName.value.trim(),
       upstream: { board_header: 'main-40pin', wiring: 'standard' } }], bindings: [] };
-    const preparesSpeaker = state?.board?.id === 'orangepi-zero3w' && selectedProfile()?.speaker;
-    await commit({ topology }, '确认实际 PCB 是 D1，且标准插接方向正确？' +
-      (preparesSpeaker ? '支持自动部署的系统会准备扬声器驱动，可能需要重启主控。' : ''));
+    await commit({ topology }, `确认实际 PCB 是 ${profile.model}，且标准插接方向正确？` +
+      (profile.speaker ? '支持此扬声器的主控会准备扬声器驱动，可能需要重启。' : ''));
   }) });
   const removeHatBtn = btn('预览并移除 HAT', { onClick: () => work(async () => {
     await commit({ topology: { schema: 'zelux.hardware-topology/v1', hats: [], bindings: [] } },

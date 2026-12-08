@@ -54,7 +54,7 @@ function createSpeaker(ctx) {
       } else if (state.muted) {
         status.textContent = '已静音';
       } else {
-        status.textContent = state.can_test ? '扬声器通路已开启' : '请检查 PCM 和 Line DAC 音量';
+        status.textContent = state.can_test ? '扬声器通路已开启' : (state.reason || '当前无法试音，请检查扬声器输出音量。');
       }
     } catch (err) {
       if (!disposed) {
