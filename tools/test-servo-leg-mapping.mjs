@@ -25,7 +25,7 @@ async function scenario({ supported = true, confirmed = true, safe = true, resta
     },
   };
   const context = vm.createContext({
-    Set, Map, Promise, pageCtx: page, sliderGeneration: 0, sliderQueue: new Map(),
+    Set, Map, Promise, pageCtx: page, maintenanceGeneration: 0, sliderQueue: new Map(),
     h: () => ({}), session: () => true,
     setTimeout: callback => callback(),
     toast: (...args) => messages.push(args), toastError: error => errors.push(error.message),

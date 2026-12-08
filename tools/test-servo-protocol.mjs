@@ -10,7 +10,11 @@ const context = vm.createContext({ h: (tag, attrs, ...children) => ({ tag, attrs
   setTimeout: resolve => resolve(),
   toast: (...args) => messages.push(args), toastError: error => errors.push(error) });
 vm.runInContext(workflow, context);
-let status = { schema: 'zelux.servo-protocol/v1', runtime: 'feetech-sts', saved: 'feetech-sts' };
+const catalog = [
+  { value: 'feetech-sts', label: 'STS' }, { value: 'dynamixel2', label: 'Dynamixel' },
+  { value: 'third-bus', label: 'Discovered protocol' },
+];
+let status = { schema: 'zelux.servo-protocol/v1', runtime: 'feetech-sts', saved: 'feetech-sts', options: catalog };
 let confirmed = true, target = 'dynamixel2';
 const page = { cmd: async (...args) => { calls.push(args); return status; },
   run: async (...args) => { calls.push(args); return { ...status, saved: target,
@@ -31,6 +35,12 @@ assert.equal(calls.at(-1)[1].action, 'status', 'cancel must not write');
 confirmed = true; target = 'feetech-sts';
 await context.configureProtocol(page);
 assert.equal(calls.at(-1)[1].action, 'status', 'unchanged choice must not write');
+target = 'third-bus';
+await context.configureProtocol(page);
+assert.equal(calls.at(-1)[1].protocol, 'third-bus');
+status.options = catalog.map(o => ({ ...o, disabled: o.value === target }));
+await context.configureProtocol(page);
+assert.equal(calls.at(-1)[1].action, 'status', 'disabled capability cannot be submitted');
 status = {};
 await context.configureProtocol(page);
 assert.equal(calls.at(-1)[1].action, 'status', 'missing capability must not guess');
@@ -38,7 +48,7 @@ assert.equal(errors.length, 1);
 assert.ok(!calls.some(([name, args]) => name === 'servo.bus' || args.action === 'restart'));
 
 status = { schema: 'zelux.servo-protocol/v1', daemon_running: false, runtime: null,
-  saved: 'dynamixel2', pending_start: true, pending_restart: false };
+  saved: 'dynamixel2', pending_start: true, pending_restart: false, options: catalog };
 confirmed = true; target = 'feetech-sts';
 await context.configureProtocol({ ...page,
   run: async (...args) => { calls.push(args); return { ...status, saved: target }; } });

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { confirmedCenter, jointGroups, maintenanceView } from '../js/servo-maintenance.js';
+import { JOINTS } from '../js/duck2d.js';
 
 // Run the production entry point with mocked browser confirmation and transport.
 // This is not a full DOM or physical-device acceptance test.
@@ -26,11 +28,19 @@ assert.equal(calls[0][1].supported, true, 'explicit support confirmation reaches
 console.log('PASS: servo maintenance entry confirmation and cancellation');
 
 const centerEntry = source.slice(source.indexOf('async function centerServos('), source.indexOf('async function undoCenter('));
-const centerContext = vm.createContext({ session: () => true });
+const profile = { schema: 'zelux.servo-maintenance/v1', available: true, joints: [{ id: 7, name: 'hinge' }],
+  target: 100, unit: 'ticks', position_min: 0, position_max: 199, capabilities: { center: true } };
+const state = () => ({ servos: { maintenance: profile }, servo_session: { since: 1 } });
+const declaredMap = { ...profile, profile_id: 'sim-hd1910', capabilities: { registers: true },
+  joints: [{ id: 0, name: 'axis' }], register_map: 'feetech-sts-hd1910/v1' };
+assert.equal(maintenanceView({ servos: { maintenance: declaredMap } }).operations.registers, true);
+assert.equal(maintenanceView({ servos: { maintenance: { ...declaredMap, register_map: null } } }).operations.trim, false);
+const centerContext = vm.createContext({ session: () => true, maintenanceView, confirmedCenter, maintenanceGeneration: 1 });
 vm.runInContext(centerEntry, centerContext);
 const centerCalls = [];
 let centerConfirmations = 0;
 await centerContext.centerServos({
+  state,
   async run(name, args) {
     centerCalls.push([name, args.ids]);
     throw new Error('7 号舵机位置超出中位校准范围');
@@ -40,6 +50,58 @@ await centerContext.centerServos({
 assert.deepEqual(centerCalls, [['servo.center_plan', [7]]]);
 assert.equal(centerConfirmations, 0);
 console.log('PASS: center preview failure uses the error-reporting command and stops before confirmation');
+
+const other = { ...profile, profile_id: 'test-drive', position_min: -4, position_max: 8, target: 2,
+  unit: 'mm', joints: [{ id: 68, name: 'rail' }, { id: 7, name: 'hinge' }],
+  capabilities: { center: true, goal: true, restore: false, software_direction: false } };
+const device = { servos: { maintenance: other }, servo_session: { since: 1 } };
+const view = maintenanceView(device);
+assert.deepEqual(view.position, { unit: 'mm', min: -4, max: 8, step: 'any' });
+assert.deepEqual([...jointGroups(view.joints).values()].flat().map(j => j.id), [68, 7]);
+assert.equal(view.model, false);
+assert.equal(view.operations.pose, false);
+assert.equal(view.operations.single_goal, true);
+assert.equal(view.operations.restore, false);
+const telemetry = { items: [{ id: 7, name: 'hinge', pos: 1 }], capabilities: { center: true } };
+assert.equal(maintenanceView({ servos: telemetry }).operations.center, undefined, 'telemetry is read-only without a profile');
+assert.equal(maintenanceView({ servos: { maintenance: { ...other, joints: [other.joints[0], other.joints[0]] } } }).available, false);
+const native = { ...other, layout_id: 'microduck-15', target: 2048, ticks_per_turn: 4096, unit: 'ticks', position_max: 4095,
+  joints: JOINTS.map(({id,key}) => ({ id, name: key })) };
+assert.equal(maintenanceView({ servos: { maintenance: native } }).model, true);
+assert.equal(maintenanceView({ servos: { maintenance: { ...native, joints: [...native.joints].reverse() } } }).model, true);
+assert.equal(maintenanceView({ servos: { maintenance: { ...native, ticks_per_turn: 8192 } } }).model, false);
+assert.equal(maintenanceView({ servos: { maintenance: { ...native, joints: native.joints.map(j => ({ ...j, name: 'other' })) } } }).model, false);
+
+const rows = [{ id: 7, name: 'hinge', pos: 1, target: 2, diff_deg: 32 }, { id: 68, name: 'rail', pos: -3, target: 2 }];
+const plan = { plan_id: 'bound-to-device-session', unit: 'mm', target: 2, rows, warning_deg: 30 };
+for (const bad of [{ ...plan, plan_id: '' }, { ...plan, rows: [] }, { ...plan, rows: [rows[0], rows[0]] },
+  { ...plan, target: 2048 }, { ...plan, unit: 'ticks' }, { ...plan, rows: [rows[0], { ...rows[1], id: 15 }] }]) {
+  assert.throws(() => confirmedCenter(bad, [68,7], view));
+}
+const previewCalls = [], notices = [], errors = [];
+let outcome = true, returnedPlan = plan;
+const page = { state: () => device, confirm: async dlg => { notices.push(dlg.message); return outcome; },
+  run: async (name, args) => { previewCalls.push([name, args]); return name === 'servo.center_plan' ? returnedPlan : { centered: args.ids }; } };
+const previewCtx = vm.createContext({ session: () => device.servo_session, maintenanceView, confirmedCenter,
+  pageCtx: page, maintenanceGeneration: 1, readCache: new Map(), toast() {}, toastError: error => errors.push(error.message) });
+vm.runInContext(centerEntry, previewCtx);
+await previewCtx.centerServos(page, [68, 7]);
+assert.deepEqual(Array.from(previewCalls.at(-1)[1].ids), [7, 68]);
+assert.equal(previewCalls.at(-1)[1].plan_id, plan.plan_id);
+assert.equal(previewCalls.at(-1)[1].confirm, true);
+assert.match(notices[0], /1 → 2 mm/);
+assert.match(notices[0], /1 颗偏差超过 30°/);
+assert.doesNotMatch(notices[0], /2048/);
+outcome = false;
+returnedPlan = { ...plan, rows: [rows[0]] };
+await previewCtx.centerServos(page, [7]);
+assert.equal(previewCalls.at(-1)[0], 'servo.center_plan');
+outcome = true;
+returnedPlan = { ...plan, plan_id: '' };
+await previewCtx.centerServos(page, [68, 7]);
+assert.equal(previewCalls.at(-1)[0], 'servo.center_plan');
+assert.equal(errors.length, 1);
+console.log('PASS: alternate topology, device units and target, mechanical model gating, exact plan confirmation and cancellation');
 
 // Repeated telemetry must keep the focused takeover action, not recreate it.
 const paint = source.slice(source.indexOf('function paintTakeover'), source.indexOf('async function take'));
@@ -55,7 +117,7 @@ const original = el.takeoverAction;
 dom.paintTakeover({}, null, false, {});
 assert.equal(el.takeoverAction, original);
 assert.equal(original.disabled, true);
-dom.paintTakeover({}, {online: 15, holding: 3}, true, {});
+dom.paintTakeover({}, {online: 15, holding: 3}, true, {}, { joints: Array(15) });
 assert.equal(replacements, 2);
 console.log('PASS: stable takeover DOM across 100 telemetry updates');
 
@@ -63,7 +125,7 @@ const sliderCode = source.slice(source.indexOf('function sendSliderGoal'), sourc
 const sliderCalls = [];
 let finishFirst;
 const sliderContext = vm.createContext({
-  sliderQueue: new Map(), sliderLastSent: new Map(), sliderGeneration: 0,
+  sliderQueue: new Map(), sliderLastSent: new Map(), maintenanceGeneration: 0,
   performance: { now: () => 100000 }, window: { setTimeout: (fn) => { queueMicrotask(fn); } },
   pageCtx: { run: async (_name, args) => {
     sliderCalls.push(args);

@@ -5,18 +5,8 @@ import {
   h, icon, btn, card, chip, fmt, get, DASH, selectEl, toast, toastError,
 } from '../ui.js';
 import { createDuck, JOINTS } from '../duck2d.js';
-import { mirrorLegId, legIdsMirrored } from '../servo-mapping.js';
-
-const GROUPS = [
-  { name: '右腿', ids: [10, 11, 12, 13, 14] },
-  { name: '左腿', ids: [20, 21, 22, 23, 24] },
-  { name: '头颈', ids: [30, 31, 32, 33, 34] },
-];
-const NAME_CN = {
-  10: '右髋偏航', 11: '右髋横滚', 12: '右髋俯仰', 13: '右膝', 14: '右踝',
-  20: '左髋偏航', 21: '左髋横滚', 22: '左髋俯仰', 23: '左膝', 24: '左踝',
-  30: '颈部俯仰', 31: '头部俯仰', 32: '头部偏航', 33: '头部横滚', 34: '嘴巴',
-};
+import { legIdsMirrored } from '../servo-mapping.js';
+import { maintenanceView, confirmedCenter, jointGroups } from '../servo-maintenance.js';
 
 const REGS = [
   [5, 'ID'], [6, '波特率'], [8, '应答级别'], [9, '最小限位'], [11, '最大限位'],
@@ -40,7 +30,7 @@ const DANGER = {
 
 const POSE_OPTIONS = [
   { value: '', label: '选择官方姿势…' },
-  { value: 'zero', label: '零位（全部 2048）' },
+  { value: 'zero', label: '官方零位' },
   { value: 'stand', label: '站立姿势' },
   { value: 'sit', label: '坐下姿势' },
   { value: 'fold', label: '折叠姿势' },
@@ -52,10 +42,10 @@ let pageCtx = null;
 let expanded = null;
 let readCache = new Map();
 let el = {};
-let lastItemsKey = '';
+let lastMaintenanceKey = '';
 const sliderLastSent = new Map();
 const sliderQueue = new Map();
-let sliderGeneration = 0;
+let maintenanceGeneration = 0;
 const sliderDragging = new Set();
 
 export function page(ctx) {
@@ -69,24 +59,27 @@ export function page(ctx) {
     h('button', { type: 'button', 'aria-pressed': 'false', 'data-v': 'front' }, '正视'));
 
   const poseSelect = selectEl(POSE_OPTIONS, '', (v) => {
-    if (!v) return;
+    if (!v || !session(ctx) || !maintenanceView(ctx.state()).operations.pose) return;
     poseSelect.value = '';
     ctx.run('servo.pose', { name: v }).then((res) => {
       toast(`已到「${v}」姿势（${res?.speed ?? '—'} 步/秒）`, 'ok');
     }).catch(() => {});
   }, { label: '官方姿势' });
 
-  const centerAllBtn = btn('一键中位', { kind: 'primary', onClick: () => centerServos(ctx, GROUPS.flatMap((g) => g.ids)) });
+  const centerAllBtn = btn('一键中位', { kind: 'primary', onClick: () => centerServos(ctx, maintenanceView(ctx.state()).joints.map(joint => joint.id)) });
   const centerUndoBtn = btn('撤销中位', { icon: 'refresh', onClick: () => undoCenter(ctx) });
+  const undoTrimBtn = btn('撤销微调', { onClick: () => ctx.run('servo.undo', {}).then(() => toast('已撤销微调', 'ok')).catch(() => {}) });
+  const holdAllBtn = btn('全部保持', { onClick: () => torque(true) });
+  const relaxAllBtn = btn('全部松开', { kind: 'warn', onClick: () => torque(false) });
+  const readAllBtn = btn('读取全部', { icon: 'refresh', onClick: () => readAll() });
   const actCard = card({ title: '标定动作', sub: '都需要先接管总线' },
     h('div.stack-8', {},
       h('div.row.wrap', {}, poseSelect,
         centerAllBtn, centerUndoBtn,
-        btn('撤销微调', { icon: 'refresh', onClick: () => ctx.run('servo.undo', {}).then(() => toast('已撤销微调', 'ok')).catch(() => {}) })),
+        undoTrimBtn),
       h('div.divider'),
       h('div.row.wrap', {},
-        btn('全部保持', { onClick: () => torque(true) }),
-        btn('全部松开', { kind: 'warn', onClick: () => torque(false) })),
+        holdAllBtn, relaxAllBtn),
       h('div.hint-line', {}, '「松开」会卸力，鸭子会软下来——扶一下。急停请按顶栏红键。')));
 
   const board = h('div.srv-board');
@@ -95,7 +88,7 @@ export function page(ctx) {
   const takeover = h('div.takeover');
   const directionApplyBtn = btn('应用软件配置', { disabled: !ctx.link?.online, onClick: () => applySavedDirections(ctx) });
   const mirrorBtn = btn('镜像左右腿 ID', { disabled: !ctx.link?.online, onClick: () => mirrorLegs(ctx) });
-  const mappingDesc = h('div.page-desc', '正在读取左右腿映射…');
+  const mappingDesc = h('div.page-desc', '正在读取维护能力…');
   const protocolBtn = btn('舵机协议', { disabled: !ctx.link?.online, onClick: () => configureProtocol(ctx) });
   const header = h('div.row-between', {},
     h('div', {},
@@ -105,25 +98,23 @@ export function page(ctx) {
       directionApplyBtn,
       protocolBtn,
       mirrorBtn,
-      btn('读取全部', { icon: 'refresh', onClick: () => readAll() }),
+      readAllBtn,
       btn('回总控', { onClick: () => ctx.go('/') })));
 
+  const modelCard = card({ title: '姿态', sub: 'MicroDuck 三维模型', tight: true },
+    h('div.srv-visual', {}, h('div.panel-stage.on-stage', { style: { padding: '8px' } }, canvas),
+      h('div.row-between', { style: { marginTop: '8px' } }, viewSeg, h('span.hint-line', {}, '点关节高亮'))));
+  modelCard.hidden = true;
   const pageEl = h('div.page', {}, header, takeover,
     h('div.srv-layout', {},
       h('div.stack', {},
-        card({ title: '姿态', sub: '参考站 CAD 三维模型 · 15 颗舵机角实时驱动 · 拖动旋转', tight: true },
-          h('div.srv-visual', {}, h('div.panel-stage.on-stage', { style: { padding: '8px' } }, canvas),
-            h('div.row-between', { style: { marginTop: '8px' } }, viewSeg,
-              h('span.hint-line', {}, '点关节高亮')),
-            h('div.srv-hint', {}, '使用 MicroDuck CAD 模型实时显示 15 个关节。点模型可定位对应舵机；优先使用主控实时姿态；维护反馈按 robotd 提供的逐关节方向换算，方向缺失会明确标为示意。'))),
+        modelCard,
         actCard),
       card({ title: '舵机控制', sub: '每颗独立设置：目标位置、保持、中位、软件方向；方向保存后点页顶应用' }, scroll,
         h('div.hint-line', { style: { marginTop: '8px' } },
-          '先打开该舵机的“保持”开关，再拖动位置滑块；“中位”会把当前物理位置写成 2048，请先扶稳机构。'))));
+          '先打开该舵机的“保持”开关，再拖动位置滑块；“中位”会先显示设备的校准预览，请先扶稳机构。'))));
 
-  el = { canvas, viewSeg, board, takeover, actCard, poseSelect, scroll, centerAllBtn, centerUndoBtn, directionApplyBtn, mirrorBtn, mappingDesc };
-  duck = createDuck(canvas, { mode: 'side', fill: 0.76 });
-  duck.onPick = (id) => focusJoint(id, false);
+  el = { canvas, viewSeg, board, takeover, actCard, poseSelect, scroll, centerAllBtn, centerUndoBtn, directionApplyBtn, mirrorBtn, mappingDesc, modelCard, readAllBtn, undoTrimBtn, holdAllBtn, relaxAllBtn };
 
   viewSeg.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-v]');
@@ -141,8 +132,17 @@ export function mount(ctx) {
   paint(ctx);
 }
 
+async function refreshDirectionSupport(ctx, lookup) {
+  try {
+    const status = await ctx.cmd('servo.direction', { action: 'status' }, { timeout: 8000 });
+    if (pageCtx !== ctx || el.directionLookup !== lookup || status?.schema !== 'zelux.servo-directions/v1' || !Array.isArray(status.ids)) return;
+    el.directionSupport = { ids: status.ids, mirror: typeof status.leg_mapping?.runtime === 'boolean' };
+    paint(ctx);
+  } catch { /* A daemon without software directions can still expose other maintenance operations. */ }
+}
+
 export function unmount() {
-  sliderGeneration += 1;
+  maintenanceGeneration += 1;
   sliderQueue.clear();
   sliderLastSent.clear();
   sliderDragging.clear();
@@ -154,7 +154,7 @@ export function unmount() {
   el = {};
   expanded = null;
   readCache = new Map();
-  lastItemsKey = '';
+  lastMaintenanceKey = '';
 }
 
 /* ---------------------------------------------------------------- 状态 */
@@ -168,32 +168,54 @@ function paint(ctx) {
   const online = ctx.link.online;
   const items = get(st, 'servos.items', []) || [];
   const draft = get(st, 'servos.draft', {}) || {};
-  const mirrored = legIdsMirrored(st);
-  el.mappingDesc.textContent = `15 颗 · 左腿 ${mirrored ? '10–14' : '20–24'} / 右腿 ${mirrored ? '20–24' : '10–14'} / 头颈 30–34。软件映射不改变硬件 ID。`;
-  el.mirrorBtn.textContent = mirrored ? '恢复左右腿 ID' : '镜像左右腿 ID';
-  el.mirrorBtn.disabled = !online || directionRestarting;
-
-  paintTakeover(ctx, sess, online, draft);
-
-  // 姿态
-  duck?.setState(st);
-  duck?.setHighlight(expanded);
-
-  // 表：只在数据形状变了（在线数/id 列表）时重建，其余只改数值
-  const key = `${items.map((item) => item.id).join(",")}|${sess ? 1 : 0}|${mirrored}`;
-  if (key !== lastItemsKey) {
-    lastItemsKey = key;
-    buildTable(ctx, items);
+  const view = maintenanceView(st);
+  const caps = view.operations;
+  // Outside a lease, saving software direction settings remains available on supported daemons.
+  if (online && !sess && !el.directionLookup) {
+    el.directionLookup = {};
+    refreshDirectionSupport(ctx, el.directionLookup);
+  } else if (!online || sess) {
+    el.directionLookup = el.directionSupport = null;
   }
-  updateRows(items, draft, sess, st.servos?.capabilities || {});
+  el.mappingDesc.textContent = view.reason || `设备报告 ${view.joints.length} 个关节 · ${view.profileId || '维护配置'}`;
+  el.mirrorBtn.textContent = legIdsMirrored(st) ? '恢复左右腿 ID' : '镜像左右腿 ID';
+  const directionAvailable = sess ? caps.direction : Boolean(el.directionSupport);
+  el.mirrorBtn.disabled = !online || !directionAvailable || !(view.model || (!sess && el.directionSupport?.mirror)) || directionRestarting;
+  el.directionApplyBtn.disabled = !online || !directionAvailable;
+  el.modelCard.hidden = !view.model;
+  paintTakeover(ctx, sess, online, draft, view);
 
-  el.poseSelect.disabled = !sess;
-  el.centerAllBtn.disabled = !sess || !st.servos?.capabilities?.center;
-  el.centerUndoBtn.disabled = !sess || !st.servos?.capabilities?.center;
-  el.directionApplyBtn.disabled = !online;
+  if (view.model) {
+    if (!duck) {
+      duck = createDuck(el.canvas, { mode: 'side', fill: 0.76 });
+      duck.onPick = id => focusJoint(id, false);
+    }
+    duck.setState(st);
+    duck.setHighlight(expanded);
+  } else if (duck) {
+    duck.destroy();
+    duck = null;
+  }
+  const key = JSON.stringify([view, Boolean(sess), sess?.since, online]);
+  if (key !== lastMaintenanceKey) {
+    lastMaintenanceKey = key;
+    maintenanceGeneration += 1;
+    sliderQueue.clear();
+    sliderDragging.clear();
+    readCache.clear();
+    if (!view.joints.some(joint => joint.id === expanded)) expanded = null;
+    buildTable(ctx, items, view);
+  }
+  updateRows(items, draft, sess, view);
+  el.poseSelect.disabled = !online || !sess || !view.model || !caps.pose;
+  el.centerAllBtn.disabled = !online || !sess || !caps.center;
+  el.centerUndoBtn.disabled = !online || !sess || !caps.restore;
+  el.readAllBtn.disabled = !online || !sess || !caps.read;
+  el.undoTrimBtn.disabled = !online || !sess || !caps.trim;
+  el.holdAllBtn.disabled = el.relaxAllBtn.disabled = !online || !sess || !caps.torque;
 }
 
-function paintTakeover(ctx, sess, online, draft) {
+function paintTakeover(ctx, sess, online, draft, view) {
   const active = !!sess;
   // Telemetry must not replace the hovered/focused action button.
   if (!el.takeoverAction || el.takeoverActive !== active) {
@@ -206,7 +228,7 @@ function paintTakeover(ctx, sess, online, draft) {
     el.takeover.replaceChildren(icon(active ? 'check' : 'alert', 15), el.takeoverText, el.takeoverAction);
   }
   const text = active
-    ? `已接管总线 · ${sess.online ?? '—'}/15 在线 · ${sess.holding ?? '—'} 颗保持`
+    ? `已接管总线 · ${sess.online ?? '—'}/${view.joints.length || '—'} 在线 · ${sess.holding ?? '—'} 颗保持`
       + (sess.took_ms != null ? ` · ${sess.took_ms} ms` : '')
       + (draft.dirty ? ` · 草稿 ${draft.dirty} 处改动待写入` : '')
     : online
@@ -220,7 +242,7 @@ async function take(ctx) {
   if (!window.confirm("开始舵机维护前，请固定支撑机体，确保腿部与舵机转动区域无人接触。\n进入不会自动归位或改变扭矩；后续调节可能引起关节运动。\n确认已固定支撑并开始维护？")) return;
   try {
     const res = await ctx.run('servo.bus', { op: 'take', supported: true }, { timeout: 15000 });
-    toast(`已接管：${res?.online ?? '—'}/15 在线${res?.missing?.length ? `，缺 ${res.missing.join('、')}` : ''}`, 'ok', 4200);
+    toast(`已接管：${res?.online ?? '—'} 颗在线${res?.missing?.length ? `，缺 ${res.missing.join('、')}` : ''}`, 'ok', 4200);
   } catch { /* 已提示 */ }
 }
 
@@ -232,42 +254,44 @@ async function release(ctx) {
 }
 
 function torque(on) {
-  pageCtx.run('servo.torque', { on }).then(() => toast(on ? '全部加力' : '全部卸力', on ? 'ok' : 'warn')).catch(() => {});
-}
-
-function pose(name) {
-  pageCtx.run('servo.pose', { name }).then(() => toast(`已到 ${name} 姿势`, 'ok')).catch(() => {});
+  const view = maintenanceView(pageCtx.state());
+  if (!session(pageCtx) || !view.operations.torque) return;
+  pageCtx.run('servo.torque', { on, ids: view.joints.map(joint => joint.id) }).then(() => toast(on ? '全部加力' : '全部卸力', on ? 'ok' : 'warn')).catch(() => {});
 }
 
 async function centerServos(ctx, ids) {
   if (!session(ctx)) { toast('先接管总线', 'warn'); return; }
+  const view = maintenanceView(ctx.state());
+  if (!view.operations.center || !ids.length || ids.some(id => !view.joints.some(j => j.id === id))) return;
+  const generation = maintenanceGeneration;
   try {
     const plan = await ctx.run('servo.center_plan', { ids }, { timeout: 20000 });
-    const rows = plan?.rows || [];
-    const large = rows.filter((r) => Math.abs(Number(r.diff_deg)) > Number(plan.warning_deg || 30));
-    const summary = rows.map((r) => `${r.id}号 ${r.pos} → 2048（${r.diff_deg > 0 ? '+' : ''}${r.diff_deg}°）`).join('\n');
+    if (generation !== maintenanceGeneration || pageCtx !== ctx) return;
+    let preview;
+    try { preview = confirmedCenter(plan, ids, view); }
+    catch (error) { toastError(error); return; }
     const ok = await ctx.confirm({
-      title: `中位校准 ${rows.length} 颗舵机`,
-      message: `请先扶稳鸭子并摆成官方零位：腿伸直、头摆正、嘴闭合。\n\n${summary}${large.length ? `\n\n注意：${large.length} 颗偏差超过 ${plan.warning_deg}°。` : ''}\n\n必须先固定支撑机体并点击卸力，再执行校准。把当前位置写成 2048，保存可撤销备份；完成后保持卸力，不会自动加力。`,
-      okText: `确认校准 ${rows.length} 颗`,
-      danger: true,
+      title: `中位校准 ${preview.ids.length} 颗舵机`,
+      message: `请固定支撑机构，将所选关节摆在各自的机械中位并卸力。\n\n${preview.summary}\n\n确认后将写入预览中的目标位置，并保存校准备份。`,
+      okText: `确认校准 ${preview.ids.length} 颗`, danger: true,
     });
-    if (!ok) return;
-    const res = await ctx.run('servo.center', { ids, confirm: true }, { timeout: 60000 });
-    readCache = new Map();
-    toast(`中位校准完成：${res?.centered?.length || rows.length} 颗`, 'ok', 5000);
-  } catch { /* 已提示 */ }
+    if (!ok || generation !== maintenanceGeneration || !session(ctx) || !maintenanceView(ctx.state()).operations.center) return;
+    const res = await ctx.run('servo.center', { ids: preview.ids, plan_id: plan.plan_id, confirm: true }, { timeout: 60000 });
+    readCache.clear();
+    toast(`中位校准完成：${res?.centered?.length ?? preview.ids.length} 颗`, 'ok', 5000);
+  } catch { /* ctx.run 已显示设备错误 */ }
 }
 
 async function undoCenter(ctx) {
   if (!session(ctx)) { toast('先接管总线', 'warn'); return; }
+  if (!maintenanceView(ctx.state()).operations.restore) return;
   const ok = await ctx.confirm({
     title: '撤销上一次中位校准',
     message: '将把上一次校准前保存的舵机偏移写回 EEPROM。请扶稳鸭子。',
     okText: '恢复备份',
     danger: true,
   });
-  if (!ok) return;
+  if (!ok || pageCtx !== ctx || !session(ctx) || !maintenanceView(ctx.state()).operations.restore) return;
   try {
     const res = await ctx.run('servo.center_undo', { confirm: true }, { timeout: 60000 });
     readCache = new Map();
@@ -276,28 +300,27 @@ async function undoCenter(ctx) {
 }
 
 /* ---------------------------------------------------------------- 舵机控制卡 */
-function buildTable(ctx, items) {
-  const byId = new Map(items.map((it) => [Number(it.id), it]));
+function buildTable(ctx, items, view = maintenanceView(ctx.state())) {
+  const byId = new Map(items.map(item => [item.id, item]));
   el.board.replaceChildren();
-  for (const g of GROUPS) {
-    const ids = g.ids.map(id => mirrorLegId(id, legIdsMirrored(ctx.state())));
+  for (const [group, joints] of jointGroups(view.joints)) {
     const cards = h('div.srv-card-grid');
-    for (const id of ids) cards.append(servoCard(ctx, id, byId.get(id) || null));
+    for (const joint of joints) cards.append(servoCard(ctx, joint, byId.get(joint.id), view));
     el.board.append(h('section.srv-group-card', {},
-      h('div.srv-group-title', {}, h('span', g.name), h('span.ids', `${ids.join(' · ')} 号舵机`)), cards));
+      h('div.srv-group-title', {}, h('span', group), h('span.ids', joints.map(joint => joint.id).join(' · '))), cards));
   }
 }
 
-function servoCard(ctx, id, it) {
-  const logicalId = mirrorLegId(id, legIdsMirrored(ctx.state()));
+function servoCard(ctx, joint, it, view) {
+  const id = joint.id;
   const card = h('article.srv-card', { dataset: { id: String(id) } },
     h('div.srv-card-top', {},
       h('div', {},
-        h('div.srv-card-name', {}, h('span.srv-card-id', `#${id}`), h('span', NAME_CN[logicalId] || '—')),
-        h('div.srv-card-key', {}, JOINTS.find((j) => j.id === logicalId)?.key || '')),
+        h('div.srv-card-name', {}, h('span.srv-card-id', `#${id}`), h('span', joint.label || joint.name)),
+        h('div.srv-card-key', {}, joint.label ? joint.name : '')),
       h('div.srv-card-reading', {},
-        h('span.label', '当前位置'), h('span.pos', it ? fmt.int(it.pos) : DASH))),
-    servoSlider(id, it),
+        h('span.label', view.position?.unit ? '当前位置（' + view.position.unit + '）' : '当前位置'), h('span.pos', it?.pos ?? DASH))),
+    servoSlider(id, it, view),
     h('div.srv-card-bottom', {},
       cell('temp', it ? `${fmt.f1(it.temp)}°C` : DASH, '温度'),
       h('span.torque-cell', { 'data-label': get(ctx.state(), 'servos.source') === 'robotd' ? '调试保持' : '保持' }, torqueSwitch(id, it)),
@@ -328,17 +351,21 @@ async function configureProtocol(ctx) {
     const status = await ctx.cmd('servo.protocol', { action: 'status' }, { timeout: 15000 });
     const offline = status?.daemon_running === false && status?.runtime === null
       && status?.pending_start === true && status?.pending_restart === false;
-    if (status?.schema !== 'zelux.servo-protocol/v1' || !['feetech-sts', 'dynamixel2'].includes(status.saved)
-        || (!offline && !['feetech-sts', 'dynamixel2'].includes(status.runtime))) {
+    const options = status?.options;
+    if (status?.schema !== 'zelux.servo-protocol/v1' || !Array.isArray(options) || !options.length
+        || !options.every(o => typeof o?.value === 'string' && o.value && typeof o.label === 'string' && o.label)
+        || new Set(options.map(o => o.value)).size !== options.length
+        || !options.some(o => o.value === status.saved) || (!offline && !options.some(o => o.value === status.runtime))) {
       throw new Error('请更新配套 Agent 和 robotd API46；不能推测当前协议');
     }
     if (status.pending_restart) {
       await restartProtocol(ctx, status);
       return;
     }
+    const disabled = o => typeof o.disabled === 'boolean'
+      ? o.disabled : status.requires_feetech === true && o.value !== 'feetech-sts';
     const select = h('select', { 'aria-label': '舵机总线协议' },
-      h('option', { value: 'feetech-sts' }, '飞特 STS（HD1910 等兼容型号）'),
-      h('option', { value: 'dynamixel2', disabled: status.requires_feetech }, 'Dynamixel Protocol 2.0'));
+      ...options.map(o => h('option', { value: o.value, disabled: disabled(o), title: o.reason || '' }, o.label)));
     select.value = status.saved;
     const confirmed = await ctx.confirm({ title: '舵机总线协议', okText: '确认保存协议', danger: true,
       body: h('div.stack-8', {},
@@ -349,7 +376,7 @@ async function configureProtocol(ctx) {
         h('div.note', {}, status.requires_feetech ? '当前 HD1910 策略或 qingmu-a1 IMU 要求飞特协议，不能单独切换为 Dynamixel。' : 'Dynamixel 运行后端可选，但 Studio 寄存器维护目前仅支持飞特 STS。'),
         h('div.note', {}, offline ? '当前为离线配置：保存不启动 robotd、不探测串口、不发送舵机指令。完整硬件配置确认后，下次启动服务时加载。'
           : '先退出驾驶、卸力并交还维护总线。保存不在线切换、不自动重启；保存后可单独确认“安全重启 robotd”，也可稍后重新打开此窗口操作。')) });
-    if (!confirmed || select.value === status.saved) return;
+    if (!confirmed || select.value === status.saved || !options.some(o => o.value === select.value && !disabled(o))) return;
     const result = await ctx.run('servo.protocol', { action: 'save', protocol: select.value,
       expected: status.saved, confirmed: true }, { timeout: 15000 });
     if (result.daemon_running === false && result.pending_start === true) {
@@ -411,7 +438,7 @@ async function configureDirection(ctx, id) {
       h('option', { value: '1' }, '正向（+1）'), h('option', { value: '-1' }, '反向（−1）'));
     direction.value = String(status.saved[index]);
     const ok = await ctx.confirm({
-      title: id + ' 号 · ' + (NAME_CN[mirrorLegId(id, legIdsMirrored(ctx.state()))] || '') + '软件方向',
+      title: id + ' 号 · ' + (maintenanceView(ctx.state()).joints.find(joint => joint.id === id)?.name || '') + '软件方向',
       body: h('div.stack-8', {},
         h('div', {}, '当前生效：' + label(status.runtime[index]) + '；已保存：' + label(status.saved[index])),
         h('label', {}, '软件方向 ', direction),
@@ -464,7 +491,7 @@ async function mirrorLegs(ctx) {
     const status = await ctx.cmd('servo.direction', { action: 'status' }, { timeout: 8000 });
     const mapping = status?.leg_mapping;
     if (typeof mapping?.runtime !== 'boolean' || typeof mapping?.saved !== 'boolean'
-        || !Array.isArray(status.saved) || status.saved.length !== 15 || !status.instance_id) {
+        || !Array.isArray(status.saved) || !status.saved.length || !status.instance_id) {
       toast('robotd 尚不支持整条软件的左右腿映射，请先更新配套程序', 'warn'); return;
     }
     if (status.pending_restart) {
@@ -480,7 +507,7 @@ async function mirrorLegs(ctx) {
       okText: '卸力并切换映射', danger: true,
     });
     if (!ok || pageCtx !== ctx) return;
-    sliderGeneration += 1;
+    maintenanceGeneration += 1;
     sliderQueue.clear();
     if (session(ctx)) await ctx.run('servo.bus', { op: 'release' });
     await ctx.run('relax', {}, { timeout: 8000 });
@@ -520,17 +547,17 @@ async function mirrorLegs(ctx) {
 function sendSliderGoal(id, value, force = false) {
   let job = sliderQueue.get(id);
   if (!job) {
-    job = { pending: null, running: false, generation: sliderGeneration, ctx: pageCtx };
+    job = { pending: null, running: false, generation: maintenanceGeneration, ctx: pageCtx };
     sliderQueue.set(id, job);
   }
   job.pending = Number(value);
   if (job.running) return;
   job.running = true;
   const pump = async () => {
-    while (job.pending != null && job.generation === sliderGeneration) {
+    while (job.pending != null && job.generation === maintenanceGeneration) {
       const delay = Math.max(0, 50 - (performance.now() - (sliderLastSent.get(id) || 0)));
       if (delay) await new Promise((resolve) => window.setTimeout(resolve, delay));
-      if (job.generation !== sliderGeneration) break;
+      if (job.generation !== maintenanceGeneration) break;
       const pos = job.pending;
       job.pending = null;
       sliderLastSent.set(id, performance.now());
@@ -542,11 +569,13 @@ function sendSliderGoal(id, value, force = false) {
   void pump();
 }
 
-function servoSlider(id, it) {
+function servoSlider(id, it, view) {
   const torqueOn = it?.torque === true;
+  if (!view.position || !view.operations.single_goal) return h('div.slider-cell', {}, '无位置控制');
+  const range = view.position;
   const input = h('input.srv-slider', {
-    type: 'range', min: '0', max: '4095', step: '1',
-    value: String(it?.pos ?? 2048),
+    type: 'range', min: range.min, max: range.max, step: range.step,
+    value: String(it?.pos ?? range.min),
     disabled: !session(pageCtx) || !torqueOn,
     'aria-label': `${id} 号目标位置`,
     title: torqueOn ? '拖动控制目标位置；每 50 ms 最多发送一次' : '先打开这颗舵机的保持，再拖动',
@@ -561,7 +590,7 @@ function servoSlider(id, it) {
     const pos = card?.querySelector('.pos');
     if (pos) pos.textContent = e.target.value;
     // 拖动时先按目标值预览 3D；后端 50 Hz 回读一到就会用真实位置校正。
-    const pose = duck?.pose;
+    const pose = view.model && duck?.pose;
     const index = JOINTS.findIndex((joint) => joint.id === id);
     if (pose && index >= 0) {
       pose[index] = Number(e.target.value);
@@ -599,7 +628,9 @@ function torqueSwitch(id, it) {
   return sw;
 }
 
-function updateRows(items, draft, sess, capabilities) {
+function updateRows(items, draft, sess, view) {
+  const capabilities = view.operations;
+  const canWrite = Boolean(sess && pageCtx.link?.online);
   const byId = new Map(items.map((it) => [Number(it.id), it]));
   for (const card of el.board.querySelectorAll('.srv-card')) {
     const id = Number(card.dataset.id);
@@ -609,7 +640,7 @@ function updateRows(items, draft, sess, capabilities) {
       if (n && n.textContent !== String(v)) n.textContent = String(v);
     };
     if (!sliderDragging.has(id)) {
-      set('pos', it ? fmt.int(it.pos) : DASH);
+      set('pos', it?.pos ?? DASH);
       const slider = card.querySelector('.srv-slider');
       if (slider && it?.pos != null) slider.value = String(it.pos);
     }
@@ -620,14 +651,14 @@ function updateRows(items, draft, sess, capabilities) {
     const sw = card.querySelector('.switch');
     if (sw) {
       if (it) sw.setAttribute('aria-checked', it.torque === true ? 'true' : 'false');
-      sw.disabled = !sess;
+      sw.disabled = !canWrite || !capabilities.torque;
     }
     const slider = card.querySelector('.srv-slider');
-    if (slider) slider.disabled = !sess || !it || it.torque !== true || !capabilities.single_goal;
+    if (slider) slider.disabled = !canWrite || !it || it.torque !== true || !capabilities.single_goal;
     const centerBtn = card.querySelector('.center-cell button');
-    if (centerBtn) centerBtn.disabled = !sess || !capabilities.center;
+    if (centerBtn) centerBtn.disabled = !canWrite || !capabilities.center;
     const directionBtn = card.querySelector('.direction-cell button');
-    if (directionBtn) directionBtn.disabled = !pageCtx.link?.online;
+    if (directionBtn) directionBtn.disabled = !pageCtx.link?.online || !(sess ? capabilities.direction : el.directionSupport?.ids.includes(id));
   }
   const det = el.board.querySelector('.srv-detail');
   if (det && expanded != null) updateDetail(det, expanded);
@@ -649,6 +680,8 @@ function detailRow(ctx, id) {
   const torqueLimit = val('torque_limit');
   const phase = val('phase');
 
+  const { operations } = maintenanceView(ctx.state());
+  const writable = Boolean(ctx.link?.online && session(ctx));
   const trimBox = h('div.row', { style: { gap: '4px', marginTop: '6px' } },
     btn('−10', { size: 'sm', onClick: () => trim(id, -10) }),
     btn('−1', { size: 'sm', onClick: () => trim(id, -1) }),
@@ -662,25 +695,25 @@ function detailRow(ctx, id) {
       h('div.kv', {}, h('span.kv-k', '软件方向'), h('span.kv-v', direction === undefined || direction === null ? DASH : (Number(direction) < 0 ? '反向（−1）' : '正向（+1）'))),
       h('div.kv', {}, h('span.kv-k', '相位寄存器'), h('span.kv-v.mono', phase == null ? DASH : `${phase}（保持固件速度位）`)),
       h('div.kv', {}, h('span.kv-k', '限位'), h('span.kv-v.mono', `${min ?? DASH} – ${max ?? DASH}`)),
-      trimBox),
+      writable && operations.trim ? trimBox : null),
     h('div', {},
       h('div.subhead', '运行参数'),
       h('div.kv', {}, h('span.kv-k', '位置环 P'), h('span.kv-v.mono', p == null ? DASH : fmt.int(p))),
       h('div.kv', {}, h('span.kv-k', '位置环 D'), h('span.kv-v.mono', d == null ? DASH : fmt.int(d))),
       h('div.kv', {}, h('span.kv-k', '转矩限制'), h('span.kv-v.mono', torqueLimit == null ? DASH : fmt.int(torqueLimit))),
       h('div.hint-line', { style: { marginTop: '6px' } },
-        p == null && d == null ? '单颗读取后显示运行参数。' : '安全上力时使用：P5 · D0 · 转矩限制 1000。')),
+        p == null && d == null ? '单颗读取后显示运行参数。' : '')),
     h('div.stack-8', {},
       h('div.subhead', '高级操作'),
-      btn('设为中位 2048', { kind: 'primary', disabled: !session(ctx), onClick: () => centerServos(ctx, [id]) }),
-      btn('编辑寄存器', { kind: 'outline', icon: 'settings', onClick: () => openRegs(ctx, id) }),
+      btn('设为中位', { kind: 'primary', disabled: !writable || !operations.center, onClick: () => centerServos(ctx, [id]) }),
+      btn('编辑寄存器', { kind: 'outline', icon: 'settings', disabled: !writable || !operations.registers, onClick: () => openRegs(ctx, id) }),
       btn(session(ctx) ? '读取当前舵机' : '接管后读取', {
         size: 'sm',
-        disabled: !session(ctx),
+        disabled: !writable || !operations.read,
         onClick: () => readOne(ctx, id),
       })));
 
-  if (session(ctx) && !readCache.has(id)) readOne(ctx, id);
+  if (writable && operations.read && !readCache.has(id)) readOne(ctx, id);
   return box;
 }
 
@@ -700,8 +733,10 @@ function updateDetail(box, id) {
 
 async function readOne(ctx, id) {
   if (!session(ctx)) return;
+  const generation = maintenanceGeneration;
   try {
     const res = await ctx.cmd('servo.read', { id }, { timeout: 6000 });
+    if (generation !== maintenanceGeneration) return;
     const rec = res?.servo || res || {};
     readCache.set(id, rec);
     if (expanded === id) {
@@ -709,18 +744,23 @@ async function readOne(ctx, id) {
       if (old) old.replaceWith(detailRow(ctx, id));
     }
   } catch (err) {
-    toastError(err);
+    if (generation === maintenanceGeneration) toastError(err);
   }
 }
 
 async function readAll() {
   const ctx = pageCtx;
   if (!session(ctx)) { toast('先接管总线', 'warn'); return; }
-  const ids = GROUPS.flatMap((g) => g.ids);
+  const view = maintenanceView(ctx.state());
+  if (!view.operations.read) return;
+  const ids = view.joints.map(joint => joint.id);
+  const generation = maintenanceGeneration;
   let ok = 0;
   for (const id of ids) {
+    if (generation !== maintenanceGeneration) return;
     try {
       const res = await ctx.cmd('servo.read', { id }, { timeout: 4000 });
+      if (generation !== maintenanceGeneration) return;
       readCache.set(id, res?.servo || res || {});
       ok += 1;
     } catch { /* 单颗失败不打断 */ }
@@ -814,8 +854,12 @@ async function openRegs(ctx, id) {
 
 /* ---------------------------------------------------------------- 联动 */
 function focusJoint(id, toggle = true) {
+  if (!maintenanceView(pageCtx.state()).joints.some(joint => joint.id === id)) return;
   expanded = toggle && expanded === id ? null : id;
-  buildTable(pageCtx, get(pageCtx.state(), 'servos.items', []) || []);
+  const view = maintenanceView(pageCtx.state());
+  const items = get(pageCtx.state(), 'servos.items', []) || [];
+  buildTable(pageCtx, items, view);
+  updateRows(items, get(pageCtx.state(), 'servos.draft', {}) || {}, session(pageCtx), view);
   duck?.setHighlight(expanded);
   if (expanded != null) {
     const card = el.board.querySelector(`.srv-card[data-id="${expanded}"]`);
