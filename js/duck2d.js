@@ -250,7 +250,7 @@ export function createDuck(canvas, opts = {}) {
     } else {
       directPose = null;
       const ticks = ticksFromState(state);
-      if (ticks) currentPose = ticks;
+      currentPose = ticks || currentPose.fill(CENTER);
       renderer?.setJoints(modelJointsFromTicks(currentPose, directions, mirrored));
       source = ticks ? (directions.size === JOINTS.length ? '舵机反馈（robotd 逐关节方向）' : '舵机刻度示意（方向未确认，非标定位姿）') : '中位姿态（非实时）';
       if (state?.robot?.telemetry?.fresh === false) source = '高频反馈不可用 · ' + source;

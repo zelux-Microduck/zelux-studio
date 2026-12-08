@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { confirmedCenter, jointGroups, maintenanceView } from '../js/servo-maintenance.js';
+import { confirmedCenter, jointGroups, maintenanceView, servoPreviewState } from '../js/servo-maintenance.js';
 import { JOINTS } from '../js/duck2d.js';
 
 // Run the production entry point with mocked browser confirmation and transport.
@@ -71,6 +71,22 @@ assert.equal(maintenanceView({ servos: { maintenance: native } }).model, true);
 assert.equal(maintenanceView({ servos: { maintenance: { ...native, joints: [...native.joints].reverse() } } }).model, true);
 assert.equal(maintenanceView({ servos: { maintenance: { ...native, ticks_per_turn: 8192 } } }).model, false);
 assert.equal(maintenanceView({ servos: { maintenance: { ...native, joints: native.joints.map(j => ({ ...j, name: 'other' })) } } }).model, false);
+
+const robot = { telemetry: { source: 'robotd.robot.state', fresh: true }, state: { joints: JOINTS.map((_, i) => i / 10) } };
+const idle = { robot, servos: { items: [{ id: 20, pos: 3000 }] } };
+const previewOf = (state, online = true) => servoPreviewState(state, online, maintenanceView(state));
+assert.deepEqual(previewOf({}), {}, 'show the neutral model while awaiting the first sample');
+assert.equal(previewOf(idle).robot, robot, 'show measured pose before taking the bus');
+assert.equal(previewOf(idle).servos, undefined, 'released register samples must never pose the idle CAD');
+assert.deepEqual(maintenanceView(idle).operations, {}, 'preview cannot grant maintenance permissions');
+assert.deepEqual(previewOf(idle, false), {}, 'disconnected frames use the neutral reference');
+assert.deepEqual(previewOf({ ...idle, robot: { ...robot, telemetry: { ...robot.telemetry, fresh: false } } }), {});
+assert.deepEqual(previewOf({ ...idle, robot: { ...robot, state: { joints: [NaN] } } }), {});
+const leased = { ...idle, servo_session: { since: 1 }, servos: { maintenance: native } };
+assert.equal(previewOf(leased), leased, 'validated maintenance can pose the CAD from device register feedback');
+assert.equal(previewOf({ ...leased, servos: { maintenance: other } }), null, 'incompatible layout overrides ambient telemetry');
+assert.equal(previewOf({ ...idle, servos: { maintenance: other } }), null);
+assert.equal(previewOf(idle).robot, robot, 'the live preview resumes after release');
 
 const rows = [{ id: 7, name: 'hinge', pos: 1, target: 2, diff_deg: 32 }, { id: 68, name: 'rail', pos: -3, target: 2 }];
 const plan = { plan_id: 'bound-to-device-session', unit: 'mm', target: 2, rows, warning_deg: 30 };

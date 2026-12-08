@@ -6,7 +6,7 @@ import {
 } from '../ui.js';
 import { createDuck, JOINTS } from '../duck2d.js';
 import { legIdsMirrored } from '../servo-mapping.js';
-import { maintenanceView, confirmedCenter, jointGroups } from '../servo-maintenance.js';
+import { maintenanceView, servoPreviewState, confirmedCenter, jointGroups } from '../servo-maintenance.js';
 
 const REGS = [
   [5, 'ID'], [6, '波特率'], [8, '应答级别'], [9, '最小限位'], [11, '最大限位'],
@@ -182,15 +182,16 @@ function paint(ctx) {
   const directionAvailable = sess ? caps.direction : Boolean(el.directionSupport);
   el.mirrorBtn.disabled = !online || !directionAvailable || !(view.model || (!sess && el.directionSupport?.mirror)) || directionRestarting;
   el.directionApplyBtn.disabled = !online || !directionAvailable;
-  el.modelCard.hidden = !view.model;
+  const preview = servoPreviewState(st, online, view);
+  el.modelCard.hidden = !preview;
   paintTakeover(ctx, sess, online, draft, view);
 
-  if (view.model) {
+  if (preview) {
     if (!duck) {
       duck = createDuck(el.canvas, { mode: 'side', fill: 0.76 });
       duck.onPick = id => focusJoint(id, false);
     }
-    duck.setState(st);
+    duck.setState(preview);
     duck.setHighlight(expanded);
   } else if (duck) {
     duck.destroy();
