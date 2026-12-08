@@ -188,7 +188,8 @@ function paint(ctx) {
 
   if (preview) {
     if (!duck) {
-      duck = createDuck(el.canvas, { mode: 'side', fill: 0.76 });
+      const mode = el.viewSeg.querySelector('[aria-pressed="true"]').dataset.v;
+      duck = createDuck(el.canvas, { mode, fill: 0.76 });
       duck.onPick = id => focusJoint(id, false);
     }
     duck.setState(preview);
@@ -196,6 +197,10 @@ function paint(ctx) {
   } else if (duck) {
     duck.destroy();
     duck = null;
+    // Disposing the renderer releases its WebGL context. Re-enter with a fresh canvas.
+    const canvas = el.canvas.cloneNode(false);
+    el.canvas.replaceWith(canvas);
+    el.canvas = canvas;
   }
   const key = JSON.stringify([view, Boolean(sess), sess?.since, online]);
   if (key !== lastMaintenanceKey) {
