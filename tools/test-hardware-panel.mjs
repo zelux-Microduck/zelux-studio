@@ -195,7 +195,7 @@ const fanSource = await readFile(new URL('../js/pages/fan.js', import.meta.url),
 assert.ok(fanSource.includes("section: 'fan'"), 'fan page must host the connector configuration');
 assert.ok(!/PWM 物理引脚|待配置 PWM|测速 GPIO（可选）|pwm_setup_preview|instance_create/.test(fanSource), 'old direct-pin and raw GPIO configuration must be removed');
 const hardwarePage = await import('../js/pages/hardware.js');
-let speaker = { available: true, volume: 50, muted: false, line_balanced: true, can_test: true };
+let speaker = { available: true, volume: 50, muted: false, can_test: true };
 const page = hardwarePage.page({ ...ctx, cmd: async (name, args) => {
   if (!args.op.startsWith('speaker_')) return ctx.cmd(name, args);
   calls.push([name, args]);
@@ -212,6 +212,7 @@ const volume = all(page).find(node => node.attributes['aria-label'] === '扬声�
 assert.equal(audioButton('播放测试音').disabled, true);
 await audioButton('刷新状态').events.click();
 assert.equal(volume.value, 50);
+assert.ok(page.textContent.includes('扬声器通路已开启'));
 volume.value = '35';
 await audioButton('设置音量').events.click();
 assert.deepEqual(calls.at(-1), ['hardware.op', { op: 'speaker_volume', volume: 35 }]);
@@ -220,9 +221,13 @@ assert.equal(audioButton('播放测试音').disabled, true);
 await audioButton('取消静音').events.click();
 await audioButton('播放测试音').events.click();
 assert.ok(page.textContent.includes('请确认实体扬声器是否出声'));
-speaker = { available: true, volume: 0, muted: false, line_balanced: true, can_test: false, reason: '输出增益为零' };
+speaker = { available: true, volume: 0, muted: false, can_test: false, reason: '输出增益为零' };
 await audioButton('刷新状态').events.click();
 assert.ok(page.textContent.includes('输出增益为零'));
+assert.equal(audioButton('播放测试音').disabled, true);
+speaker = { available: true, volume: 35, muted: false, line_balanced: false, can_test: false };
+await audioButton('刷新状态').events.click();
+assert.ok(page.textContent.includes('左右声道静音状态不同'));
 speaker = { available: false, deployment: 'error', reason: '缺少匹配的内核头文件' };
 await audioButton('刷新状态').events.click();
 assert.ok(page.textContent.includes('缺少匹配的内核头文件'));

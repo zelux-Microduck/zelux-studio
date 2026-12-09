@@ -49,12 +49,15 @@ function createSpeaker(ctx) {
       volume.value = state.volume ?? '';
       if (state.test_played) {
         status.textContent = '设备已播放测试音，请确认实体扬声器是否出声。';
-      } else if (!state.line_balanced) {
-        status.textContent = '左右声道静音状态不同，试音已暂停。';
+      } else if (!state.can_test && state.reason) {
+        status.textContent = state.reason;
       } else if (state.muted) {
         status.textContent = '已静音';
+      } else if (state.can_test) {
+        status.textContent = '扬声器通路已开启';
       } else {
-        status.textContent = state.can_test ? '扬声器通路已开启' : (state.reason || '当前无法试音，请检查扬声器输出音量。');
+        status.textContent = state.line_balanced === false
+          ? '左右声道静音状态不同，试音已暂停。' : '当前无法试音，请检查扬声器输出音量。';
       }
     } catch (err) {
       if (!disposed) {
