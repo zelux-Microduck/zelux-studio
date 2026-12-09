@@ -379,7 +379,7 @@ async function configureProtocol(ctx) {
           : `运行中：${status.runtime}；已保存：${status.saved}${status.pending_restart ? '（待重启）' : ''}`),
         h('label', {}, '协议 ', select),
         h('div.note', {}, '整条舵机总线共用协议，不是逐颗设置。仅修改 robotd 软件配置，不更改舵机固件、ID、波特率、中位或方向。'),
-        h('div.note', {}, status.requires_feetech ? '当前 HD1910 策略或 qingmu-a1 IMU 要求飞特协议，不能单独切换为 Dynamixel。' : 'Dynamixel 运行后端可选，但 Studio 寄存器维护目前仅支持飞特 STS。'),
+        h('div.note', {}, status.requires_feetech ? '当前 HD1910 策略或 qingmu-a1/b1 IMU 要求飞特协议，不能单独切换为 Dynamixel。' : 'Dynamixel 运行后端可选，但 Studio 寄存器维护目前仅支持飞特 STS。'),
         h('div.note', {}, offline ? '当前为离线配置：保存不启动 robotd、不探测串口、不发送舵机指令。完整硬件配置确认后，下次启动服务时加载。'
           : '先退出驾驶、卸力并交还维护总线。保存不在线切换、不自动重启；保存后可单独确认“安全重启 robotd”，也可稍后重新打开此窗口操作。')) });
     if (!confirmed || select.value === status.saved || !options.some(o => o.value === select.value && !disabled(o))) return;
