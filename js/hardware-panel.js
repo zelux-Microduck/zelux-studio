@@ -13,7 +13,8 @@ export function createHardwarePanel(ctx, { section = 'hats', onState = () => {} 
   const brand = h('select', { 'aria-label': 'HAT 品牌' });
   const model = h('select', { 'aria-label': 'HAT 型号' });
   const hatName = h('input.input', { 'aria-label': 'HAT 显示名称', value: '', maxlength: '64' });
-  const connector = h('select', { 'aria-label': 'HAT 接口' });
+  const connector = h('select', { 'aria-label': 'HAT 接口', 'aria-describedby': 'fan-connector-hint' });
+  const connectorHint = h('div.note.note-warn#fan-connector-hint', { role: 'status', 'aria-label': '风扇接口提示' });
   const device = h('select', { 'aria-label': '关联风扇' });
   const id = h('input.input', { 'aria-label': '新风扇 ID', value: 'hat-fan-1', maxlength: '64' });
   const name = h('input.input', { 'aria-label': '新风扇名称', value: '风扇', maxlength: '64' });
@@ -109,9 +110,10 @@ export function createHardwarePanel(ctx, { section = 'hats', onState = () => {} 
     }
   }) });
   const hatControls = h('div.row.wrap', {}, field('HAT 品牌', brand), field('HAT 型号', model), field('HAT 显示名称', hatName), addHatBtn, renameHatBtn, removeHatBtn);
-  const fanControls = h('div', {}, mountedHat,
-    connectorInfo,
-    h('div.fan-instance-fields', {}, field('接口', connector), field('关联已有或新建风扇', device),
+  const fanControls = h('div.stack-8', {}, mountedHat,
+    h('label.row', {}, h('span', {}, '风扇接口'), connector), connectorHint,
+    h('details.hint-line', {}, h('summary', {}, '查看接口引脚与电气参数'), connectorInfo),
+    h('div.fan-instance-fields', {}, field('关联已有或新建风扇', device),
       field('新风扇 ID', id), field('新风扇名称', name), field('PWM 极性（新建必选）', polarity),
       field('周期 ns', period), field('每转脉冲数', pulses)),
     h('label.hint-line', {}, tach, '使用所选接口的 FG 测速'),
@@ -146,6 +148,10 @@ export function createHardwarePanel(ctx, { section = 'hats', onState = () => {} 
     return binding.hat_id === state?.topology?.hats?.[0]?.id && binding.connector === connector.value;
   }
   const fanUsage = 'fan-pwm-with-optional-tach';
+  function fanPortHints() {
+    if (!fanMode || !state?.topology?.hats?.length) return null;
+    return selectedProfile()?.fan_ports_by_board?.[state.board.id] || null;
+  }
   function fanConnectorSupported(port = selectedProfile()?.connectors?.[connector.value]) {
     if (!port?.usage?.includes(fanUsage)) return false;
     const headers = state?.board?.profile?.headers;
@@ -158,7 +164,10 @@ export function createHardwarePanel(ctx, { section = 'hats', onState = () => {} 
     return (port.usage || []).filter(usage => usage !== fanUsage || fanConnectorSupported(port));
   }
   function requireFanConnector() {
-    if (!fanConnectorSupported()) throw new Error(`${connector.value} 不是已适配 PWM 风扇口，请查看接口用途和待完成项。`);
+    const hints = fanPortHints();
+    if (!fanConnectorSupported() || (hints && !Object.hasOwn(hints, connector.value))) {
+      throw new Error('请选择与当前主控和 HAT 匹配的 PWM 风扇接口。');
+    }
   }
   function describeConnector(key, port) {
     const fanRoles = fanConnectorSupported(port) ? Object.entries(port.fan_signals || {}) : [];
@@ -197,12 +206,16 @@ export function createHardwarePanel(ctx, { section = 'hats', onState = () => {} 
     const hat = state?.topology?.hats?.[0];
     const profile = (state?.catalog || []).find(profile => profile.id === hat?.profile_id);
     const ports = selectedProfile()?.connectors || {};
+    const hint = fanPortHints()?.[connector.value] || '';
+    connectorHint.hidden = !hint;
+    if (connectorHint.textContent !== hint) connectorHint.textContent = hint;
     connectorInfo.textContent = ports[connector.value] ? describeConnector(connector.value, ports[connector.value]) : '';
     connectorInventory.replaceChildren(...Object.entries(ports).map(([key, port]) =>
       h('pre.diag-pre', {}, describeConnector(key, port))));
     mountedHat.textContent = hat ? `已挂载 HAT：${hat.name || hat.id} · ${profile?.brand || ''} / ${profile?.model || hat.profile_id}` : '尚未挂载 HAT';
     for (const button of [addHatBtn, renameHatBtn, removeHatBtn, bindBtn, unbindBtn, overlayBtn, rollbackBtn]) button.disabled = busy || !ready || !!state?.pending_operation;
     brand.disabled = model.disabled = busy || hasHat;
+    connector.disabled = busy || !hasHat || !connector.children.length;
     addHatBtn.disabled ||= hasHat || !selectedProfile();
     for (const button of [renameHatBtn, removeHatBtn, bindBtn, unbindBtn, overlayBtn, rollbackBtn]) button.disabled ||= !hasHat;
     saveDraftBtn.disabled = busy || !state?.catalog?.length || ctx.link?.online === false;
@@ -231,12 +244,16 @@ export function createHardwarePanel(ctx, { section = 'hats', onState = () => {} 
       updateModels(chosen?.id);
       const previousConnector = connector.value;
       const ports = selectedProfile()?.connectors || {};
-      connector.replaceChildren(...Object.entries(ports).map(([key, port]) =>
-        h('option', { value: key }, `${key} · ${portUsages(port).join(' / ')}`)));
-      const boundPort = state.topology.bindings.find(binding => ports[binding.connector])?.connector;
-      const fanKeys = Object.keys(ports).filter(key => fanConnectorSupported(ports[key]));
-      connector.value = ports[previousConnector] ? previousConnector
-        : boundPort || fanKeys.find(key => ports[key].usage.length === 1) || fanKeys[0] || Object.keys(ports)[0] || '';
+      const hints = fanPortHints();
+      const keys = fanMode && !state.topology.hats.length ? [] : Object.keys(ports).filter(key =>
+        !hints || (Object.hasOwn(hints, key) && fanConnectorSupported(ports[key])));
+      connector.replaceChildren(...keys.map(key =>
+        h('option', { value: key }, hints ? key : `${key} · ${portUsages(ports[key]).join(' / ')}`)));
+      const boundPort = state.topology.bindings.find(binding => keys.includes(binding.connector))?.connector;
+      const fanKeys = keys.filter(key => fanConnectorSupported(ports[key]));
+      connector.value = keys.includes(previousConnector) ? previousConnector
+        : boundPort || fanKeys.find(key => ports[key].usage.length === 1) || fanKeys[0] || keys[0] || '';
+      if (connector.value !== previousConnector) electrical.checked = false;
       let fanState = null;
       if (fanMode) {
         try { fanState = (await ctx.cmd('fan.op', { op: 'status' })).fan; }
@@ -258,7 +275,14 @@ export function createHardwarePanel(ctx, { section = 'hats', onState = () => {} 
         pending_operation: state.pending_operation }, null, 2);
       onState(state, fanState);
       paint();
-    } catch (err) { if (!disposed && sequence === refreshSequence) { readError = err.message || String(err); state = null; paint(); } }
+    } catch (err) {
+      if (!disposed && sequence === refreshSequence) {
+        readError = err.message || String(err);
+        state = null;
+        connector.replaceChildren();
+        paint();
+      }
+    }
   }
   paint();
   connector.addEventListener('change', () => {

@@ -33,6 +33,11 @@ const d1 = { ...state.catalog[0], speaker: { codec: 'tlv320aic3104' }, connector
     [first]: { connector_pin: 3, header_pin: pin3 }, [second]: { connector_pin: 4, header_pin: pin4 } } }])) };
 d1.connectors.J6.usage.push('fan-pwm-with-optional-tach');
 d1.connectors.J6.fan_signals = { pwm: 'io1', tach: 'io2' };
+const orangeFanHints = {
+  J6: '从 J7 换到 J6 时对调线束第 3、4 脚。J6.3 接 PWM，J6.4 接 FG。',
+  J7: 'J7.3 的 FG 与摄像头主时钟 MCLK0 共用 PE0，使用摄像头时会发生测速冲突。'
+};
+d1.fan_ports_by_board = { 'orangepi-zero3w': orangeFanHints };
 state.catalog = [d1];
 const ctx = { link: { online: true }, cmd: async (name, args) => {
   calls.push([name, args]);
@@ -48,6 +53,11 @@ const ctx = { link: { online: true }, cmd: async (name, args) => {
 let panel = createHardwarePanel(ctx);
 const button = text => all(panel.el).find(n => n.tagName === 'button' && n.textContent === text);
 const input = label => all(panel.el).find(n => n.attributes['aria-label'] === label);
+const portChoices = () => input('HAT 接口').children.map(node => node.value);
+const visibleFanHint = () => {
+  const hint = input('风扇接口提示');
+  return hint && !hint.hidden ? hint.textContent : '';
+};
 await panel.refresh();
 assert.ok(panel.el.textContent.includes('Orange Pi Zero 3W'));
 assert.ok(all(panel.el).filter(n => n.tagName === 'select').every(n => !/主控|Board/.test(n.attributes['aria-label'] || '')));
@@ -65,20 +75,34 @@ panel.dispose();
 panel = createHardwarePanel(ctx, { section: 'fan' });
 await panel.refresh();
 assert.equal(input('HAT 品牌'), undefined, 'fan page must not duplicate HAT model management');
-assert.deepEqual(input('HAT 接口').children.map(node => node.value), ['J5', 'J6', 'J7', 'J8']);
+assert.deepEqual(portChoices(), ['J6', 'J7']);
 assert.equal(input('HAT 接口').value, 'J7', 'keep the original dedicated fan port selected by default');
+assert.ok(visibleFanHint().includes(orangeFanHints.J7));
+assert.ok(!visibleFanHint().includes(orangeFanHints.J6));
+const beforeSelection = calls.length;
 input('HAT 接口').value = 'J6';
 input('HAT 接口').events.change();
+assert.ok(visibleFanHint().includes(orangeFanHints.J6));
+assert.ok(!visibleFanHint().includes(orangeFanHints.J7));
+assert.equal(calls.length, beforeSelection, 'changing the selected port only updates the form');
 assert.equal(button('预览并绑定所选接口').disabled, false);
 assert.match(input('接口能力与接线').textContent, /J6\.3 io1 \(PWM\).*J6\.4 io2 \(FG\)/);
 await button('预览所选接口设备树').events.click();
 assert.equal(calls.findLast(([, args]) => args.op === 'pwm_preview')[1].topology.bindings[0].connector, 'J6');
-state.board.profile.headers = { 'main-40pin': { 21: { pwm_pin_id: 'radxa-pin21' } } };
+const orangeBoard = structuredClone(state.board);
+state.board.profile.headers = { 'main-40pin': { 21: { pwm_pin_id: 'pin21' } } };
 await panel.refresh();
+assert.deepEqual(portChoices(), ['J7'], 'the allowed port must also have a board mapping');
+assert.equal(input('HAT 接口').value, 'J7');
+assert.ok(visibleFanHint().includes(orangeFanHints.J7));
+state.board = { id: 'radxa-zero3w', state: 'recognized', profile: { headers: state.board.profile.headers } };
+await panel.refresh();
+assert.deepEqual(portChoices(), ['J5', 'J6', 'J7', 'J8']);
+assert.equal(visibleFanHint(), '', 'another board must not inherit Orange Pi wiring advice');
+input('HAT 接口').value = 'J6';
+input('HAT 接口').events.change();
 assert.equal(button('预览并绑定所选接口').disabled, true, 'physical HAT wiring alone cannot enable J6 on an unmapped host');
 assert.ok(!input('HAT 接口').children.find(node => node.value === 'J6').textContent.includes('fan-pwm'));
-state.board.profile.headers = orangeHeaders;
-await panel.refresh();
 for (const key of ['J5', 'J8']) {
   input('HAT 接口').value = key;
   input('HAT 接口').events.change();
@@ -89,6 +113,10 @@ for (const key of ['J5', 'J8']) {
   await button('仅保存草稿（不生效）').events.click();
   assert.equal(calls.length, count, 'unsupported ports must not send binding or draft writes');
 }
+state.board = orangeBoard;
+await panel.refresh();
+assert.deepEqual(portChoices(), ['J6', 'J7']);
+assert.equal(input('HAT 接口').value, 'J7', 'a stale selection from a different board must be discarded');
 input('HAT 接口').value = 'J7';
 input('HAT 接口').events.change();
 const before = calls.length;
@@ -102,6 +130,12 @@ assert.equal(request.topology.bindings[0].connector, 'J7');
 assert.ok(!('pwm' in request.fan), 'browser must not supply Linux resource numbers for HAT binding');
 await button('预览所选接口设备树').events.click();
 assert.ok(calls.some(([, args]) => args.op === 'pwm_apply' && args.token === 'overlay-token' && args.confirm));
+state.topology.bindings[0].connector = 'J6';
+panel.dispose();
+panel = createHardwarePanel(ctx, { section: 'fan' });
+await panel.refresh();
+assert.equal(input('HAT 接口').value, 'J6', 'reopening the fan page uses the actual binding');
+assert.ok(visibleFanHint().includes(orangeFanHints.J6));
 state.board = { state: 'unknown_board', name: '未知主控' };
 await panel.refresh();
 assert.equal(button('预览并绑定所选接口').disabled, true);
@@ -112,7 +146,7 @@ const saved = structuredClone(state);
 const other = { id: 'fixture-board', brand: 'Fixture', model: 'Cooling Duo',
   upstream: { header: 'main-40pin', reference: 'HOST' },
   connectors: { M1: d1.connectors.J7, M2: d1.connectors.J7 } };
-state = { ...saved, board: { state: 'recognized' }, catalog: [d1, other],
+state = { ...saved, board: orangeBoard, catalog: [d1, other],
   topology: { ...saved.topology, hats: [], bindings: [] } };
 panel = createHardwarePanel(ctx);
 await panel.refresh();
@@ -127,6 +161,8 @@ const first = { device_id: 'keep-me', hat_id: state.topology.hats[0].id, connect
 state.topology.bindings = [first];
 panel = createHardwarePanel(ctx, { section: 'fan' });
 await panel.refresh();
+assert.deepEqual(portChoices(), ['M1', 'M2'], 'another HAT on the same board keeps its own connectors');
+assert.equal(visibleFanHint(), '');
 input('HAT 接口').value = 'M2';
 input('HAT 接口').events.change();
 input('新风扇 ID').value = 'second';
@@ -143,6 +179,11 @@ state.catalog = [{ ...other, connectors: undefined }];
 await panel.refresh();
 assert.equal(input('HAT 接口').children.length, 0, 'a missing connector catalog must not invent a port');
 assert.equal(button('预览并绑定所选接口').disabled, true);
+state.topology.hats = [];
+state.topology.bindings = [];
+state.catalog = [d1];
+await panel.refresh();
+assert.equal(visibleFanHint(), '', 'a catalog entry alone must not show mounted HAT advice');
 panel.dispose();
 state = saved;
 const route = ROUTES.find(route => route.path === '/hardware');
