@@ -24,7 +24,7 @@ export function bindPadButtons(root, send, enabled = () => true) {
     call(entry.key, false).catch(() => {});
   };
   const press = (node, token) => {
-    if (!node || !enabled() || tokens.has(token)) return;
+    if (!node || !enabled(node.dataset.key) || tokens.has(token)) return;
     const key = node.dataset.key;
     let entry = held.get(key);
     if (!entry) {
@@ -46,13 +46,13 @@ export function bindPadButtons(root, send, enabled = () => true) {
   for (const node of root.querySelectorAll('[data-key]')) {
     node.setAttribute('tabindex', '0');
     node.setAttribute('role', 'button');
-    node.setAttribute('aria-label', node.dataset.key);
+    if (!node.hasAttribute('aria-label')) node.setAttribute('aria-label', node.dataset.key);
     node.setAttribute('aria-pressed', 'false');
   }
   listen('pointerdown', event => {
-    if (event.button !== 0 || !enabled()) return;
+    if (event.button !== 0) return;
     const node = event.target.closest('[data-key]');
-    if (!node) return;
+    if (!node || !enabled(node.dataset.key)) return;
     event.preventDefault();
     node.setPointerCapture?.(event.pointerId);
     press(node, `pointer:${event.pointerId}`);
@@ -83,6 +83,7 @@ export function bindPadButtons(root, send, enabled = () => true) {
     for (const token of [...tokens.keys()]) release(token);
   };
   return {
+    isHeld: key => held.has(key),
     reset,
     dispose() {
       reset();

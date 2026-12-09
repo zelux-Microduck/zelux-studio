@@ -31,6 +31,7 @@ const BIND_KEYS = [
 ];
 
 let unsub = null;
+let unsubLink = null;
 let ctxRef = null;
 let el = {};
 let seq = 0;
@@ -89,7 +90,7 @@ export function page(ctx) {
   const knobR = mk('circle', { class: 'stick-knob', cx: 395, cy: 164, r: 16, 'data-stick': 'r' });
 
   const gamepad = mk('svg', {
-    class: 'pad-svg', viewBox: '0 0 560 330', role: 'group',
+    class: 'pad-svg', viewBox: '0 -24 560 354', role: 'group',
     'aria-label': '网页虚拟手柄：左右摇杆可拖，按键可点',
   });
   const add = (node) => { gamepad.append(node); return node; };
@@ -105,10 +106,11 @@ export function page(ctx) {
   add(mk('rect', { class: 'shoulder-key', x: 326, y: 26, width: 132, height: 22, rx: 11, 'data-key': 'rb' }));
   add(mk('text', { class: 'shoulder-label', x: 168, y: 41, 'text-anchor': 'middle' })).textContent = 'L1';
   add(mk('text', { class: 'shoulder-label', x: 392, y: 41, 'text-anchor': 'middle' })).textContent = 'R1';
-  add(mk('rect', { class: 'trigger-key', x: 117, y: 5, width: 104, height: 16, rx: 7 }));
-  add(mk('rect', { class: 'trigger-key', x: 339, y: 5, width: 104, height: 16, rx: 7 }));
-  add(mk('text', { class: 'tiny-label', x: 169, y: 17, 'text-anchor': 'middle' })).textContent = 'L2';
-  add(mk('text', { class: 'tiny-label', x: 391, y: 17, 'text-anchor': 'middle' })).textContent = 'R2';
+  for (const [key, label, x] of [['lt', 'L2', 117], ['rt', 'R2', 339]]) {
+    add(mk('rect', { class: 'trigger-key', x, y: -20, width: 104, height: 42, rx: 10,
+      'data-key': key, 'aria-label': `${label} 扳机，按住张嘴` }));
+    add(mk('text', { class: 'shoulder-label', x: x + 52, y: 5, 'text-anchor': 'middle' })).textContent = label;
+  }
 
   // 不对称摇杆布置更接近 DualSense
   const wellL = add(mk('circle', { class: 'stick-well', cx: 182, cy: 176, r: 35 }));
@@ -165,7 +167,7 @@ export function page(ctx) {
     h('div.stick-read', {},
       axisBox('lx', '左右'), axisBox('ly', '前后'), axisBox('rx', '转向'), axisBox('ry', '备用')),
     h('div.row', { style: { marginTop: '10px', flexWrap: 'wrap' } },
-      h('span.hint-line.grow', {}, '先按 Start 或「站起来」初始化，站稳后点「开始走」。松开摇杆只将速度归零。点「停止行走」退出步态，HD1910 在机身直立、关节稳定时缓慢回到 HOME；反馈异常会中止回位。离开页面会释放遥控。'),
+      h('span.hint-line.grow', {}, '先按 Start 或「站起来」初始化，站稳后点「开始走」。×（A）默认触发「地上捡东西」。按住 L2 或 R2 张嘴，两个扳机都松开时合嘴。松开摇杆将速度归零。点「停止行走」退出步态，HD1910 在机身直立、关节稳定时缓慢回到 HOME；反馈异常会中止回位。离开页面会释放遥控。'),
       btn('站起来', { size: 'sm', onClick: () => tapKey('start') }),
       btn('开始走', { size: 'sm', kind: 'primary', onClick: () => walk(true) }),
       btn('停止行走', { size: 'sm', kind: 'warn', onClick: () => walk(false) })));
@@ -177,10 +179,7 @@ export function page(ctx) {
 
   bindStick(gamepad, knobL, 'l');
   bindStick(gamepad, knobR, 'r');
-  keyControls = bindPadButtons(gamepad, (key, down) => {
-    if (key === 'start') return down ? tapKey(key, gamepad.querySelector('[data-key="start"]')) : undefined;
-    return ctx.run('pad.op', { op: 'key', key, down, lease_generation: leaseGeneration });
-  }, () => ctxRef === ctx && ctx.link.online && !document.hidden && document.hasFocus());
+  keyControls = bindGamepadKeys(gamepad, ctx);
 
   const bindCard = card({ title: '按键绑定', sub: '动作需已加载模型并处于开始走状态；长按前滚翻可连续，松开停止续发，由主程序完成动作收尾。缺失模型会明确拒绝。' }, h('div.bind-list'));
 
@@ -208,27 +207,47 @@ function axisBox(key, label) {
   return box;
 }
 
+function bindGamepadKeys(gamepad, ctx) {
+  const isTrigger = key => key === 'lt' || key === 'rt';
+  return bindPadButtons(gamepad, (key, down) => {
+    if (!ctx.link.online) return;
+    if (isTrigger(key)) {
+      if (timer && Number.isSafeInteger(leaseGeneration)) sendSticks();
+      return;
+    }
+    if (key === 'start') return down ? tapKey(key, gamepad.querySelector('[data-key="start"]')) : undefined;
+    return ctx.run('pad.op', { op: 'key', key, down, lease_generation: leaseGeneration });
+  }, key => ctxRef === ctx && ctx.link.online && !document.hidden && document.hasFocus()
+    && (!isTrigger(key) || (timer && Number.isSafeInteger(leaseGeneration)
+      && !drivePending && ctx.state()?.pad?.armed === true)));
+}
+
 export function mount(ctx) {
   ctxRef = ctx;
   axes.lx = axes.ly = axes.rx = axes.ry = 0;
   unsub = ctx.store.subscribe(() => paint(ctx));
   buildBindings(ctx);
   paint(ctx);
+  unsubLink = ctx.link.onStatus?.(() => {
+    if (!ctx.link.online) suspendDriving();
+  });
   window.addEventListener('blur', suspendDriving);
   document.addEventListener('visibilitychange', visibilityChanged);
 }
 
 export function unmount() {
-  keyControls?.dispose();
-  keyControls = null;
   lifecycleEpoch += 1;
   window.removeEventListener('blur', suspendDriving);
   document.removeEventListener('visibilitychange', visibilityChanged);
   activeSticks.clear();
   axes.lx = axes.ly = axes.rx = axes.ry = 0;
   stopStream(true);
+  keyControls?.dispose();
+  keyControls = null;
   if (unsub) unsub();
   unsub = null;
+  unsubLink?.();
+  unsubLink = null;
   if (unsubBind) unsubBind();
   unsubBind = null;
   ctxRef = null;
@@ -410,12 +429,14 @@ function sendSticks() {
     ly: round3(axes.ly),
     rx: round3(axes.rx),
     ry: round3(axes.ry),
+    lt: keyControls?.isHeld('lt') ? 1 : 0,
+    rt: keyControls?.isHeld('rt') ? 1 : 0,
     mode: 'drive',
     lease_generation: leaseGeneration,
   }).then((out) => {
     if (ctxRef !== ctx || requestEpoch !== lifecycleEpoch) return;
     if (Number.isSafeInteger(out?.seq)) seq = Math.max(seq, out.seq);
-    if (out?.accepted === false && activeSticks.size && el.hintText) {
+    if (out?.accepted === false && (activeSticks.size || keyControls?.isHeld('lt') || keyControls?.isHeld('rt')) && el.hintText) {
       el.hintText.textContent = out.reason || (out.dropped
         ? '正在同步摇杆序号，请松开后重试' : '摇杆输入未被接受');
     }
@@ -431,6 +452,7 @@ function startStream() {
 function stopStream(sendStop) {
   clearInterval(timer);
   timer = 0;
+  keyControls?.reset();
   if (sendStop && ctxRef && ctxRef.link.online) {
     // Leaving releases page ownership and parks; policy shutdown is separate.
     if (Number.isSafeInteger(leaseGeneration)) {
@@ -444,7 +466,6 @@ function visibilityChanged() {
 }
 
 function suspendDriving() {
-  keyControls?.reset();
   lifecycleEpoch += 1;
   initPending = false;
   drivePending = false;

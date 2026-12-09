@@ -3,12 +3,15 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const source = readFileSync(new URL('../js/pages/pad.js', import.meta.url), 'utf8');
+const buttonsSource = readFileSync(new URL('../js/pad-buttons.js', import.meta.url), 'utf8');
+const { bindPadButtons } = await import(`data:text/javascript;base64,${Buffer.from(buttonsSource).toString('base64')}`);
 const calls = [];
 const commands = [];
 let response = { accepted: true, seq: 901 };
 let focused = true;
 const toasts = [];
 const context = vm.createContext({
+  bindPadButtons,
   document: { hidden: false, hasFocus: () => focused },
   toast: (...args) => toasts.push(args),
   setInterval: () => 1, clearInterval: () => {}, setTimeout,
@@ -132,4 +135,68 @@ await new Promise(resolve => setTimeout(resolve, 0));
 assert.equal(run('timer'), 0, 'late policy response after blur cannot restart sticks');
 assert.equal(run('leaseGeneration'), null);
 assert.equal(calls.at(-1).args.op, 'control', 'late policy response releases page control only');
-console.log('pad input: replay recovery, axis delivery, rejection feedback, release and focus safety passed');
+
+const listeners = new Map();
+const keys = Object.fromEntries(['lt', 'rt', 'a'].map(key => [key, {
+  dataset: { key }, classList: { add() {}, remove() {} }, setAttribute() {},
+  hasAttribute() { return false; }, closest() { return this; },
+}]));
+context.gamepad = {
+  querySelectorAll: () => Object.values(keys),
+  addEventListener: (type, listener) => listeners.set(type, listener),
+  removeEventListener: type => listeners.delete(type),
+};
+context.pageContext.run = async (method, args) => commands.push({ method, args });
+context.pageContext.state = () => ({ pad: { armed: true } });
+response = { accepted: true };
+const fire = (type, key, id) => listeners.get(type)({ target: keys[key], pointerId: id, button: 0, preventDefault() {} });
+const triggers = () => [calls.at(-1).args.lt, calls.at(-1).args.rt];
+run('keyControls = bindGamepadKeys(gamepad, pageContext);');
+const idleCount = calls.length;
+fire('pointerdown', 'rt', 1);
+assert.equal(calls.length, idleCount, 'unarmed trigger press must not be queued');
+run('leaseGeneration = 70; startStream()');
+assert.deepEqual(triggers(), [0, 0]);
+const keyCount = commands.length;
+fire('pointerdown', 'lt', 2);
+assert.deepEqual(triggers(), [1, 0], 'left trigger sends its edge immediately');
+fire('pointerdown', 'rt', 3);
+assert.deepEqual(triggers(), [1, 1]);
+fire('pointercancel', 'lt', 2);
+assert.deepEqual(triggers(), [0, 1], 'the other trigger stays held after cancellation');
+run('axes.ly = -0.5; sendSticks()');
+assert.deepEqual(triggers(), [0, 1], 'sticks and trigger share the heartbeat');
+assert.equal(calls.at(-1).args.ly, -0.5);
+fire('lostpointercapture', 'rt', 3);
+assert.deepEqual(triggers(), [0, 0], 'last release closes the beak');
+assert.equal(calls.at(-1).args.ly, -0.5, 'closing the beak preserves walking input');
+assert.equal(commands.length, keyCount, 'triggers never dispatch bound actions');
+fire('pointerdown', 'a', 4);
+assert.equal(commands.at(-1).args.key, 'a', 'pick keeps the existing action binding');
+fire('pointerup', 'a', 4);
+fire('pointerdown', 'rt', 5);
+run('suspendDriving()');
+assert.equal(calls.at(-1).args.op, 'control', 'losing focus releases ownership');
+run('leaseGeneration = 71; startStream()');
+assert.deepEqual(triggers(), [0, 0], 'a fresh lease cannot inherit an old trigger press');
+let connectionChanged;
+context.pageContext.store = { subscribe: () => () => {} };
+context.pageContext.link.onStatus = cb => {
+  connectionChanged = cb;
+  return () => { connectionChanged = null; };
+};
+context.window = { addEventListener() {}, removeEventListener() {} };
+Object.assign(context.document, { addEventListener() {}, removeEventListener() {} });
+run('paint = () => {}; buildBindings = () => {}; mount(pageContext)');
+fire('pointerdown', 'lt', 6);
+assert.deepEqual(triggers(), [1, 0]);
+context.pageContext.link.online = false;
+connectionChanged();
+assert.equal(run('keyControls.isHeld("lt")'), false, 'disconnect drops the local press');
+assert.equal(run('leaseGeneration'), null);
+context.pageContext.link.online = true;
+connectionChanged();
+assert.equal(run('timer'), 0, 'reconnecting alone cannot restart input');
+run('unmount()');
+assert.equal(connectionChanged, null, 'unmount detaches the connection listener');
+console.log('pad input: replay recovery, axes, manual triggers, action binding, release and focus safety passed');

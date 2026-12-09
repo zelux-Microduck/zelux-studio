@@ -11,7 +11,7 @@ const classes = new Set();
 const node = {
   dataset: { key: 'dpad_up' },
   classList: { add: key => classes.add(key), remove: key => classes.delete(key) },
-  setAttribute() {}, setPointerCapture() {}, closest() { return this; },
+  hasAttribute() { return false; }, setAttribute() {}, setPointerCapture() {}, closest() { return this; },
 };
 const root = {
   querySelectorAll: () => [node],
