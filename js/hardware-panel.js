@@ -145,19 +145,32 @@ export function createHardwarePanel(ctx, { section = 'hats', onState = () => {} 
   function isSelectedPort(binding) {
     return binding.hat_id === state?.topology?.hats?.[0]?.id && binding.connector === connector.value;
   }
-  function fanConnectorSupported() {
-    return !!selectedProfile()?.connectors?.[connector.value]?.usage?.includes('fan-pwm-with-optional-tach');
+  const fanUsage = 'fan-pwm-with-optional-tach';
+  function fanConnectorSupported(port = selectedProfile()?.connectors?.[connector.value]) {
+    if (!port?.usage?.includes(fanUsage)) return false;
+    const headers = state?.board?.profile?.headers;
+    if (!headers) return true; // A draft can still describe wiring before board identification.
+    const header = headers[selectedProfile()?.upstream?.header || 'main-40pin'];
+    const pwm = port.signals?.[port.fan_signals?.pwm || 'pwm'];
+    return !!header?.[pwm?.header_pin]?.pwm_pin_id;
+  }
+  function portUsages(port) {
+    return (port.usage || []).filter(usage => usage !== fanUsage || fanConnectorSupported(port));
   }
   function requireFanConnector() {
     if (!fanConnectorSupported()) throw new Error(`${connector.value} 不是已适配 PWM 风扇口，请查看接口用途和待完成项。`);
   }
   function describeConnector(key, port) {
-    const pins = Object.entries(port.signals || {}).map(([signal, pin]) =>
-      `${key}.${pin.connector_pin} ${signal}${pin.header_pin ? ` → ${selectedProfile()?.upstream?.reference || '排针'}.${pin.header_pin}` : ''}${pin.volts != null ? ` ${pin.volts}V` : ''}`).join('；');
-    const capability = port.usage?.includes('fan-pwm-with-optional-tach')
-      ? 'PWM 风扇绑定已实现；主控映射和运行就绪状态仍须预览核验。'
+    const fanRoles = fanConnectorSupported(port) ? Object.entries(port.fan_signals || {}) : [];
+    const pins = Object.entries(port.signals || {}).map(([signal, pin]) => {
+      const role = fanRoles.find(([, source]) => source === signal)?.[0];
+      const label = role ? `${signal} (${role === 'tach' ? 'FG' : role.toUpperCase()})` : signal;
+      return `${key}.${pin.connector_pin} ${label}${pin.header_pin ? ` → ${selectedProfile()?.upstream?.reference || '排针'}.${pin.header_pin}` : ''}${pin.volts != null ? ` ${pin.volts}V` : ''}`;
+    }).join('；');
+    const capability = fanConnectorSupported(port)
+      ? '支持 PWM 风扇绑定。请通过预览核验运行状态。'
       : '接线档案已核实；主控总线/GPIO 映射和设备绑定尚未完成，不启用输出。';
-    return `${key} · ${(port.usage || []).join(' / ')}\n${pins}\n${port.electrical}\n${capability}`;
+    return `${key} · ${portUsages(port).join(' / ')}\n${pins}\n${port.electrical}\n${capability}`;
   }
   async function commit(request, question) {
     const preview = await ctx.cmd('hardware.op', { op: 'preview', request });
@@ -198,7 +211,7 @@ export function createHardwarePanel(ctx, { section = 'hats', onState = () => {} 
     draftOverlayBtn.disabled = draftBtn.disabled || !state?.draft?.topology?.bindings?.some(isSelectedPort);
     unbindBtn.disabled ||= !state?.topology?.bindings?.some(isSelectedPort);
     if (fanMode && !fanConnectorSupported()) {
-      for (const button of [bindBtn, unbindBtn, overlayBtn, rollbackBtn, saveDraftBtn, draftBtn, draftOverlayBtn]) button.disabled = true;
+      for (const button of [bindBtn, overlayBtn, rollbackBtn, saveDraftBtn, draftBtn, draftOverlayBtn]) button.disabled = true;
     }
     reconcileBtn.disabled = busy || !state?.pending_operation;
     refreshBtn.disabled = busy;
@@ -219,11 +232,11 @@ export function createHardwarePanel(ctx, { section = 'hats', onState = () => {} 
       const previousConnector = connector.value;
       const ports = selectedProfile()?.connectors || {};
       connector.replaceChildren(...Object.entries(ports).map(([key, port]) =>
-        h('option', { value: key }, `${key} · ${(port.usage || []).join(' / ')}`)));
+        h('option', { value: key }, `${key} · ${portUsages(port).join(' / ')}`)));
       const boundPort = state.topology.bindings.find(binding => ports[binding.connector])?.connector;
+      const fanKeys = Object.keys(ports).filter(key => fanConnectorSupported(ports[key]));
       connector.value = ports[previousConnector] ? previousConnector
-        : boundPort || Object.keys(ports).find(key =>
-          ports[key].usage?.includes('fan-pwm-with-optional-tach')) || Object.keys(ports)[0] || '';
+        : boundPort || fanKeys.find(key => ports[key].usage.length === 1) || fanKeys[0] || Object.keys(ports)[0] || '';
       let fanState = null;
       if (fanMode) {
         try { fanState = (await ctx.cmd('fan.op', { op: 'status' })).fan; }

@@ -19,7 +19,8 @@ let confirmation = '';
 globalThis.window = { confirm: message => { confirmation = message; return true; } };
 const { createHardwarePanel } = await import('../js/hardware-panel.js');
 const calls = [];
-let state = { board: { id: 'orangepi-zero3w', name: 'Orange Pi Zero 3W', state: 'acceptance_pending', status: 'manual' },
+const orangeHeaders = { 'main-40pin': { 7: { pwm_pin_id: 'pin7' }, 21: { pwm_pin_id: 'pin21' } } };
+let state = { board: { id: 'orangepi-zero3w', name: 'Orange Pi Zero 3W', state: 'acceptance_pending', status: 'manual', profile: { headers: orangeHeaders } },
   catalog: [{ id: 'elec-rpi-robot-hat-d1', brand: 'elec_RPI_Robot_HAT', model: 'D1' }],
   topology: { schema: 'zelux.hardware-topology/v1', hats: [], bindings: [] }, resolved: [] };
 let request;
@@ -30,6 +31,8 @@ const d1 = { ...state.catalog[0], speaker: { codec: 'tlv320aic3104' }, connector
 ].map(([key, usage, first, pin3, second, pin4]) => [key, { usage: [usage], electrical: '3.3V；须核验实物接线',
   signals: { ground: { connector_pin: 1 }, supply: { connector_pin: 2, volts: 3.3 },
     [first]: { connector_pin: 3, header_pin: pin3 }, [second]: { connector_pin: 4, header_pin: pin4 } } }])) };
+d1.connectors.J6.usage.push('fan-pwm-with-optional-tach');
+d1.connectors.J6.fan_signals = { pwm: 'io1', tach: 'io2' };
 state.catalog = [d1];
 const ctx = { link: { online: true }, cmd: async (name, args) => {
   calls.push([name, args]);
@@ -63,7 +66,20 @@ panel = createHardwarePanel(ctx, { section: 'fan' });
 await panel.refresh();
 assert.equal(input('HAT 品牌'), undefined, 'fan page must not duplicate HAT model management');
 assert.deepEqual(input('HAT 接口').children.map(node => node.value), ['J5', 'J6', 'J7', 'J8']);
-for (const key of ['J5', 'J6', 'J8']) {
+assert.equal(input('HAT 接口').value, 'J7', 'keep the original dedicated fan port selected by default');
+input('HAT 接口').value = 'J6';
+input('HAT 接口').events.change();
+assert.equal(button('预览并绑定所选接口').disabled, false);
+assert.match(input('接口能力与接线').textContent, /J6\.3 io1 \(PWM\).*J6\.4 io2 \(FG\)/);
+await button('预览所选接口设备树').events.click();
+assert.equal(calls.findLast(([, args]) => args.op === 'pwm_preview')[1].topology.bindings[0].connector, 'J6');
+state.board.profile.headers = { 'main-40pin': { 21: { pwm_pin_id: 'radxa-pin21' } } };
+await panel.refresh();
+assert.equal(button('预览并绑定所选接口').disabled, true, 'physical HAT wiring alone cannot enable J6 on an unmapped host');
+assert.ok(!input('HAT 接口').children.find(node => node.value === 'J6').textContent.includes('fan-pwm'));
+state.board.profile.headers = orangeHeaders;
+await panel.refresh();
+for (const key of ['J5', 'J8']) {
   input('HAT 接口').value = key;
   input('HAT 接口').events.change();
   assert.equal(button('预览并绑定所选接口').disabled, true, `${key} must not be treated as a PWM fan port`);
