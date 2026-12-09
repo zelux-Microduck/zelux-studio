@@ -38,13 +38,17 @@ export function maintenanceView(state) {
 
 // robot.state carries logical CAD angles independently of the maintenance lease.
 // Register samples in servos.items may still be cached after releasing the bus.
+export function hasFreshJointPositions(robot) {
+  const joints = robot?.state?.joints;
+  return robot?.telemetry?.source === 'robotd.robot.state' && robot.telemetry.fresh === true
+    && Array.isArray(joints) && joints.length === JOINTS.length && joints.every(Number.isFinite);
+}
+
 export function servoPreviewState(state, online, view) {
   if ((state.servo_session || state.servos?.maintenance?.available === true) && !view.model) return null;
   if (online && state.servo_session) return state;
   const robot = state.robot;
-  const joints = robot?.state?.joints;
-  if (online && robot?.telemetry?.source === 'robotd.robot.state' && robot.telemetry.fresh === true
-      && Array.isArray(joints) && joints.length === JOINTS.length && joints.every(Number.isFinite)) {
+  if (online && hasFreshJointPositions(robot)) {
     return { robot, imu: state.imu };
   }
   return {}; // Neutral reference while waiting for a fresh pose.

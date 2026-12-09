@@ -172,9 +172,9 @@
 .stage-net .warn { color: #FFC963; }
 .stage-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
-/* 上手清单 */
-.checklist { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
-@media (max-width: 899px) { .checklist { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* 总控设备状态 */
+.checklist { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 600px) { .checklist { grid-template-columns: 1fr; } }
 .check-item {
   display: flex;
   flex-direction: column;
@@ -202,27 +202,13 @@
   font-variant-numeric: tabular-nums;
 }
 .check-item .ct { font-size: 12.8px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.check-item .cs { font-size: 11.5px; color: var(--ink-3); min-height: 34px; line-height: 1.5; }
+.check-item .cs { font-size: 11.5px; color: var(--ink-3); line-height: 1.5; }
 .check-item[data-state="done"] { border-color: var(--brand-100); background: var(--brand-050); }
 .check-item[data-state="done"] .idx { background: var(--brand-600); color: #fff; }
 .check-item[data-state="done"] .ct { color: var(--brand-ink); }
 .check-item[data-state="fail"] { border-color: #FFD2D4; background: var(--danger-050); }
 .check-item[data-state="fail"] .idx { background: var(--danger); color: #fff; }
 .check-item[data-state="fail"] .ct { color: var(--danger-ink); }
-
-.commit-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 10px 12px;
-  border-radius: var(--r12);
-  border: 1px solid var(--brand-100);
-  background: var(--brand-050);
-  color: var(--brand-ink);
-  font-size: 12.5px;
-}
-.commit-bar .grow { color: var(--ink-2); }
 
 /* 仪表带 */
 .gauges { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 1px; background: var(--line); border-radius: var(--r12); overflow: hidden; border: 1px solid var(--line); }
@@ -235,34 +221,6 @@
 .gauge.is-bad .gv { color: var(--danger-ink); }
 @media (max-width: 1023px) { .gauges { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 479px) { .gauges { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-
-/* 快捷遥控 */
-.remote { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
-@media (max-width: 639px) { .remote { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.remote-card {
-  min-height: 88px;
-  padding: 12px;
-  border: 1px solid var(--line-2);
-  border-radius: var(--r8);
-  background: var(--panel);
-  color: var(--ink);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  text-align: left;
-  transition: background var(--t-fast), border-color var(--t-fast), transform var(--t-fast);
-}
-.remote-card:hover { background: var(--panel-2); border-color: var(--brand-100); }
-.remote-card:active { transform: translateY(.5px); }
-.remote-card:focus-visible { outline: 2px solid var(--brand-300); outline-offset: 2px; }
-.remote-icon { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: var(--r8); background: var(--brand-050); color: var(--brand-ink); }
-.remote-copy { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.remote-label { font-size: 13px; font-weight: 650; line-height: 1.2; }
-.remote-sub { font-size: 11px; font-weight: 450; color: var(--ink-3); line-height: 1.4; }
-.remote-card.is-danger { border-color: #F3BFC2; background: var(--danger-050); color: var(--danger-ink); }
-.remote-card.is-danger .remote-icon { background: #F9D5D7; color: var(--danger-ink); }
-.remote-card.is-danger .remote-sub { color: var(--danger-ink); }
-@media (max-width: 420px) { .remote-card { min-height: 78px; padding: 10px; } .remote-icon { width: 28px; height: 28px; } }
 
 /* ================================================================ 舵机 */
 .srv-layout { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 14px; align-items: start; }

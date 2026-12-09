@@ -38,6 +38,7 @@ const POSE_OPTIONS = [
 
 let duck = null;
 let unsub = null;
+let unsubLink = null;
 let pageCtx = null;
 let expanded = null;
 let readCache = new Map();
@@ -72,11 +73,13 @@ export function page(ctx) {
   const holdAllBtn = btn('全部保持', { onClick: () => torque(true) });
   const relaxAllBtn = btn('全部松开', { kind: 'warn', onClick: () => torque(false) });
   const readAllBtn = btn('读取全部', { icon: 'refresh', onClick: () => readAll() });
+  const draftReviewBtn = btn('查看标定差异', { onClick: () => reviewDraft(ctx) });
+  draftReviewBtn.hidden = true;
   const actCard = card({ title: '标定动作', sub: '都需要先接管总线' },
     h('div.stack-8', {},
       h('div.row.wrap', {}, poseSelect,
         centerAllBtn, centerUndoBtn,
-        undoTrimBtn),
+        undoTrimBtn, draftReviewBtn),
       h('div.divider'),
       h('div.row.wrap', {},
         holdAllBtn, relaxAllBtn),
@@ -114,7 +117,7 @@ export function page(ctx) {
         h('div.hint-line', { style: { marginTop: '8px' } },
           '先打开该舵机的“保持”开关，再拖动位置滑块；“中位”会先显示设备的校准预览，请先扶稳机构。'))));
 
-  el = { canvas, viewSeg, board, takeover, actCard, poseSelect, scroll, centerAllBtn, centerUndoBtn, directionApplyBtn, mirrorBtn, mappingDesc, modelCard, readAllBtn, undoTrimBtn, holdAllBtn, relaxAllBtn };
+  el = { canvas, viewSeg, board, takeover, actCard, poseSelect, scroll, centerAllBtn, centerUndoBtn, directionApplyBtn, mirrorBtn, mappingDesc, modelCard, readAllBtn, undoTrimBtn, holdAllBtn, relaxAllBtn, draftReviewBtn };
 
   viewSeg.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-v]');
@@ -129,6 +132,12 @@ export function page(ctx) {
 export function mount(ctx) {
   pageCtx = ctx;
   unsub = ctx.store.subscribe(() => paint(ctx));
+  unsubLink = ctx.link.onStatus?.(() => {
+    if (!ctx.link.online) {
+      maintenanceGeneration += 1;
+      el.draftReviewBtn.hidden = true;
+    }
+  });
   paint(ctx);
 }
 
@@ -148,6 +157,8 @@ export function unmount() {
   sliderDragging.clear();
   if (unsub) unsub();
   unsub = null;
+  unsubLink?.();
+  unsubLink = null;
   pageCtx = null;
   duck?.destroy();
   duck = null;
@@ -182,7 +193,7 @@ function paint(ctx) {
   const directionAvailable = sess ? caps.direction : Boolean(el.directionSupport);
   el.mirrorBtn.disabled = !online || !directionAvailable || !(view.model || (!sess && el.directionSupport?.mirror)) || directionRestarting;
   el.directionApplyBtn.disabled = !online || !directionAvailable;
-  const preview = servoPreviewState(st, online, view);
+  const preview = servoPreviewState(st, online && ctx.store.get('frameFresh'), view);
   el.modelCard.hidden = !preview;
   paintTakeover(ctx, sess, online, draft, view);
 
@@ -217,6 +228,8 @@ function paint(ctx) {
   el.centerAllBtn.disabled = !online || !sess || !caps.center;
   el.centerUndoBtn.disabled = !online || !sess || !caps.restore;
   el.readAllBtn.disabled = !online || !sess || !caps.read;
+  el.draftReviewBtn.hidden = !canReviewDraft(ctx, st, view);
+  el.draftReviewBtn.disabled = Boolean(el.reviewPending);
   el.undoTrimBtn.disabled = !online || !sess || !caps.trim;
   el.holdAllBtn.disabled = el.relaxAllBtn.disabled = !online || !sess || !caps.torque;
 }
@@ -236,9 +249,9 @@ function paintTakeover(ctx, sess, online, draft, view) {
   const text = active
     ? `已接管总线 · ${sess.online ?? '—'}/${view.joints.length || '—'} 在线 · ${sess.holding ?? '—'} 颗保持`
       + (sess.took_ms != null ? ` · ${sess.took_ms} ms` : '')
-      + (draft.dirty ? ` · 草稿 ${draft.dirty} 处改动待写入` : '')
+      + (draft.dirty ? ` · ${draft.dirty} 颗舵机的草稿与主控标定档有差异` : '')
     : online
-      ? '只读：还没接管总线，改不了任何东西。维护期间普通运动指令被拒绝，robotd 继续独占总线。'
+      ? '当前可查看关节位置。需要校准或调整时，点「开始调舵机」。'
       : '连接断了：接管要先连上设备。';
   if (el.takeoverText.textContent !== text) el.takeoverText.textContent = text;
   el.takeoverAction.disabled = !online;
@@ -303,6 +316,84 @@ async function undoCenter(ctx) {
     readCache = new Map();
     toast(`已恢复 ${res?.restored?.length || 0} 颗舵机，原备份已归档`, 'ok');
   } catch { /* 已提示 */ }
+}
+
+function canReviewDraft(ctx, st, view) {
+  const draft = st?.servos?.draft;
+  return pageCtx === ctx && ctx.link.online && Number.isFinite(st?.servo_session?.since)
+    && st.servos?.bus === 'taken' && view.operations.registers === true
+    && Number.isSafeInteger(draft?.dirty) && draft.dirty > 0 && Number.isFinite(draft.ts)
+    && ctx.store.get('frameFresh') === true;
+}
+
+async function reviewDraft(ctx) {
+  const st = ctx.state();
+  const view = maintenanceView(st);
+  if (el.reviewPending || !canReviewDraft(ctx, st, view)) return;
+  const button = el.draftReviewBtn;
+  const generation = maintenanceGeneration;
+  const { since } = st.servo_session;
+  const { ts, dirty } = st.servos.draft;
+  const current = () => {
+    const latest = ctx.state();
+    const valid = generation === maintenanceGeneration && button === el.draftReviewBtn
+      && canReviewDraft(ctx, latest, maintenanceView(latest)) && latest.servo_session.since === since
+      && latest.servos.draft.ts === ts && latest.servos.draft.dirty === dirty;
+    if (!valid && button === el.draftReviewBtn) toast('维护会话或标定草稿已变化，请重新查看差异。', 'warn');
+    return valid;
+  };
+
+  el.reviewPending = true;
+  button.disabled = true;
+  try {
+    const dry = await ctx.run('servo.commit_draft', { dry_run: true });
+    if (!current()) return;
+    const entries = Object.entries(dry?.diff || {});
+    if (dry?.ok !== true || dry.dry_run !== true || !entries.length || dry.changed !== entries.length) {
+      toast('设备未返回可确认的标定差异。请刷新舵机状态。', 'warn');
+      return;
+    }
+    const labels = { offset: '零位偏移', min: '最小限位', max: '最大限位', direction: '方向记录', phase: '相位记录', centered: '中位记录' };
+    const rows = [];
+    for (const [id, change] of entries) {
+      const joint = view.joints.find(j => String(j.id) === id);
+      if (!joint || !change?.before || !change.after) {
+        toast('标定差异与当前舵机列表不匹配，请重新读取。', 'warn');
+        return;
+      }
+      const keys = new Set([...Object.keys(change.before), ...Object.keys(change.after)]);
+      const differences = [...keys].filter(k => change.before[k] !== change.after[k]).map(k =>
+        `${labels[k] || k}：${change.before[k] ?? '—'} → ${change.after[k] ?? '—'}`);
+      if (!differences.length) { toast('设备返回了空白差异，请重新读取。', 'warn'); return; }
+      rows.push(h('tr', {}, h('td.mono', id), h('td', differences.join('，'))));
+    }
+    const ok = await ctx.confirm({
+      title: '查看标定差异',
+      body: h('div.stack', {},
+        h('table.table', {}, h('thead', {}, h('tr', {}, h('th', '舵机 ID'), h('th', '主控标定档 → 当前草稿'))), h('tbody', {}, ...rows)),
+        h('div.note.note-warn', {}, '确认后会保存主控标定档，并重写整份草稿中列有零位偏移或限位的舵机寄存器，包括值相同的项目。已经完成中位校准的舵机无需再执行中位校准。')),
+      okText: '确认保存并写入', danger: true, wide: true,
+    });
+    if (!ok || !current()) return;
+    const latest = await ctx.run('servo.commit_draft', { dry_run: true });
+    if (!current()) return;
+    if (latest?.ok !== true || latest.dry_run !== true || latest.changed !== dry.changed
+        || JSON.stringify(latest.diff) !== JSON.stringify(dry.diff)) {
+      toast('设备端的标定差异已变化，请重新查看。', 'warn');
+      return;
+    }
+    const result = await ctx.run('servo.commit_draft', {});
+    if (button === el.draftReviewBtn) {
+      if (result?.ok === true) toast('舵机标定档已保存', 'ok');
+      else toast('设备未确认保存，请先核对标定档。', 'warn');
+    }
+  } catch { /* ctx.run reports the device error. */ }
+  finally {
+    if (button === el.draftReviewBtn) {
+      el.reviewPending = false;
+      button.disabled = false;
+    }
+  }
 }
 
 /* ---------------------------------------------------------------- 舵机控制卡 */

@@ -309,6 +309,25 @@ export const fmt = {
   },
 };
 
+export function batteryReading(battery) {
+  const pct = battery?.pct;
+  const volts = battery?.v;
+  const percent = Number.isFinite(pct) && pct >= 0 && pct <= 100 ? fmt.int(pct) : '';
+  const voltage = Number.isFinite(volts) && volts >= 0 ? fmt.f2(volts) : '';
+  const voltsText = voltage && `${voltage} V`;
+  const summary = [percent && `${percent}%`, voltsText].filter(Boolean).join(' · ');
+  let source = '';
+  if (summary && battery.source === 'fuel_gauge') source = '系统电量计';
+  if (summary && battery.source === 'servo_volt') source = percent ? '按母线电压估算' : '舵机母线';
+  return {
+    summary, source,
+    value: percent || voltage || DASH,
+    unit: percent ? '%' : voltage ? 'V' : '',
+    detail: summary ? [percent && voltsText, source].filter(Boolean).join(' · ') : '暂无电池读数',
+    level: percent && pct <= 10 ? 'bad' : percent && pct <= 20 ? 'warn' : '',
+  };
+}
+
 /** 读嵌套字段，永不抛错 */
 export function get(obj, path, fallback = undefined) {
   if (!obj) return fallback;

@@ -6,7 +6,7 @@ import * as store from './store.js';
 import * as router from './router.js';
 import { initTheme } from './theme.js';
 import {
-  h, icon, toast, toastError, confirmDialog, askDialog, fmt, get, copyText,
+  h, icon, toast, toastError, confirmDialog, askDialog, fmt, get, copyText, batteryReading,
 } from './ui.js';
 
 const PAGE_CACHE = new Map();
@@ -123,12 +123,13 @@ function startShell() {
   if (!shellWired) {
     shellWired = true;
     link.on((data) => {
-      store.set('st', data);
-      store.set('stAt', Date.now());
+      const st = !link.online && data.battery != null ? { ...data, battery: null } : data;
+      store.set({ st, stAt: Date.now(), frameFresh: link.online });
     });
     link.onLatency((ms) => updateLatency(ms));
     link.onStatus((status, l, detail) => {
       updateConn(status, detail);
+      if (status !== 'open') expireReadings();
       if (status === 'open') {
         // 重连上以后立刻把当前页面关注点告诉后端，避免一直推降频数据
         link.route = router.current();
@@ -275,12 +276,10 @@ function paintShell() {
   if (ip2) ip2.textContent = ip ? `http://${ip}:8000` : '';
 
   // 电量
-  const pct = get(st, 'battery.pct');
-  const volt = get(st, 'battery.v');
-  const batStrong = shell.battery.querySelector('strong');
-  batStrong.textContent = pct === undefined ? '—' : `${fmt.int(pct)}%`;
-  shell.battery.classList.toggle('is-low', typeof pct === 'number' && pct <= 20);
-  shell.battery.title = volt === undefined ? '电量' : `电量 ${fmt.int(pct)}% · ${fmt.f2(volt)} V（电压查表，误差约 ±15%）`;
+  const battery = batteryReading(st.battery);
+  shell.battery.querySelector('strong').textContent = battery.summary || battery.value;
+  shell.battery.classList.toggle('is-low', Boolean(battery.level));
+  shell.battery.title = battery.source || (battery.summary ? '电池' : battery.detail);
 
   // CPU
   const temp = get(st, 'cpu.temp');
@@ -358,11 +357,11 @@ function paintBanners() {
       text: `${Math.floor(age)} 秒没收到状态。最后一条在 ${fmt.clock(at / 1000)}，下面显示的数值可能已经过时。`,
     });
   }
-  if (sess) {
-    const holding = sess.holding ?? sess.online ?? '—';
+  if (sess && link.online && store.get('frameFresh')) {
+    const holding = Number.isInteger(sess.holding) ? ` · ${sess.holding} 颗保持扭矩` : '';
     parts.push({
       kind: 'yellow',
-      text: `调舵机中 · ${holding} 颗保持 · 主程序停着（离开这一页不交还）`,
+      text: `正在调试舵机${holding}。切换页面后仍会保持调试状态。`,
       actions: [
         ['回舵机页', () => router.navigate('/servos')],
         ['交还', () => swallow(ctx.run('servo.bus', { op: 'release' }).then(() => toast('已交还舵机总线', 'ok')))],
@@ -382,6 +381,12 @@ function paintBanners() {
 }
 
 /* ---------------------------------------------------------------- 数据新鲜度 */
+function expireReadings() {
+  const st = store.state();
+  if (st?.battery != null) store.set({ frameFresh: false, st: { ...st, battery: null } });
+  else store.set('frameFresh', false);
+}
+
 function startFreshTicker() {
   stopFreshTicker();
   const tick = () => {
@@ -392,6 +397,7 @@ function startFreshTicker() {
     else if (age <= 1) fresh = 'ok';
     else if (age <= 3) fresh = 'warn';
     else fresh = 'dead';
+    if (fresh === 'dead') expireReadings();
     if (document.body.dataset.fresh !== fresh) document.body.dataset.fresh = fresh;
     paintBanners();
   };

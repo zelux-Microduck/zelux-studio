@@ -1,28 +1,27 @@
-let checklistNodes = null;
-/* 总控：深空舞台 + 上手清单 + 仪表带 + 快捷遥控。
-   所有结论都从真实 state 推，没有数据就写"待做/没有数据"，不编状态。 */
+/* 总控：姿态、设备状态和仪表。 */
 
-import { h, icon, btn, chip, card, fmt, get, DASH } from '../ui.js';
+import { h, icon, btn, chip, card, fmt, get, DASH, batteryReading } from '../ui.js';
 import { createDuck } from '../duck2d.js';
+import { hasFreshJointPositions } from '../servo-maintenance.js';
 import { link } from '../link.js';
 
 let duck = null;
 let el = {};
 let unsub = null;
+let unsubStatus = null;
 
 const POSTURE_COPY = {
   absent: { say: '还没连上主控', hint: '检查电源和总线，再刷新这一页', next: null },
   starting: { say: '主控在启动', hint: '等它自检完，先别动鸭子', next: null },
   limp: { say: '现在是卸力状态', hint: '扶稳它，再让它站起来', next: { label: '站起来', act: 'stand' } },
   homing: { say: '正在校 0 位', hint: '别碰它，几秒就好', next: null },
-  holding: { say: '站着，随时可以走', hint: '推手柄摇杆，或点下面「开始走」', next: { label: '开始走', act: 'walk' } },
-  walking: { say: '正在走', hint: '摇杆回中就会停，Start 是急停', next: { label: '停下来', act: 'stop' } },
+  holding: { say: '站着，随时可以走', hint: '推手柄摇杆，或点「开始走」', next: { label: '开始走', act: 'walk' } },
+  walking: { say: '正在走', hint: '摇杆回中可将速度归零，需要急停时点顶栏「卸力」', next: { label: '停下来', act: 'stop' } },
   sitting: { say: '坐着', hint: '点「站起来」回到站姿', next: { label: '站起来', act: 'stand' } },
-  servo_session: { say: '正在调舵机', hint: '主程序停着，会话会一直保持', next: { label: '回舵机页', act: 'servos' } },
+  servo_session: { say: '正在调试舵机', hint: '调试结束后，可在舵机页交还控制权', next: { label: '回舵机页', act: 'servos' } },
 };
 
 export function page(ctx) {
-  checklistNodes = null;
   const stageCanvas = h('canvas', { 'aria-label': 'MicroDuck 当前三维姿态模型，可拖动旋转查看' });
 
   const canvasBox = h('div.stage-canvas-box', {}, stageCanvas);
@@ -50,14 +49,15 @@ export function page(ctx) {
     duck?.setMode(b.dataset.v);
   });
 
-  /* ---------------- 上手清单 ---------------- */
-  const checkGrid = h('div.checklist');
-  const commitBar = h('div.commit-bar');
-  commitBar.hidden = true;
-  const commitBtn = btn('写入主控', { kind: 'primary', onClick: () => openCommit(ctx) });
-  commitBar.append(icon('check', 15), h('span.grow', {}, '四项都齐了：预览要写的内容，再一次写进主控。'), commitBtn);
-
-  const checkCard = card({ title: '设备状态与待办', sub: '实时状态独立显示；标定、配置和接管是另外的待办' }, checkGrid, commitBar);
+  const devices = [
+    ['舵机', 'servo', '/servos'], ['IMU 方向', 'imu', '/imu'], ['手柄', 'pad', '/pad'],
+  ].map(([title, symbol, path]) => {
+    const detail = h('span.cs');
+    const button = h('button.check-item', { type: 'button', onclick: () => ctx.go(path) },
+      h('span.top', {}, h('span.idx', {}, icon(symbol, 14)), h('span.ct', title)), detail);
+    return { button, detail };
+  });
+  const devicesCard = card({ title: '设备状态' }, h('div.checklist', {}, ...devices.map(d => d.button)));
 
   /* ---------------- 仪表带 ---------------- */
   const gauges = h('div.gauges');
@@ -71,17 +71,6 @@ export function page(ctx) {
   };
   Object.values(G).forEach((g) => gauges.append(g.el));
 
-  /* ---------------- 快捷遥控 ---------------- */
-  const remote = h('div.remote', {},
-    quickBtn('站起来', '恢复站立姿势', 'arrowUp', () => slot(ctx, 'stand')),
-    quickBtn('开始走', '启动行走控制', 'play', () => slot(ctx, 'walk')),
-    quickBtn('坐下', '切换到坐下姿势', 'chevronDown', () => slot(ctx, 'sitstand')),
-    quickBtn('卸力', '立即关闭全部扭矩', 'bolt', () => relax(ctx), 'danger'));
-
-  const remoteCard = card({ title: '快捷遥控', sub: '控制命令与手柄、空格键保持一致' }, remote,
-    h('div.hint-line', { style: { marginTop: '10px' } },
-      '“卸力”会立即关闭全部扭矩；可通过顶栏急停、空格键或手柄 Start 执行。'));
-
   const pageEl = h('div.page', {},
     h('div.page-head', {},
       h('div', {},
@@ -91,13 +80,12 @@ export function page(ctx) {
         btn('舵机页', { icon: 'servo', onClick: () => ctx.go('/servos') }),
         btn('去 AI', { icon: 'ai', onClick: () => ctx.go('/ai') }))),
     stage,
-    checkCard,
-    gauges,
-    remoteCard);
+    devicesCard,
+    gauges);
 
   el = {
     stageCanvas, stateText, hintText, nextBtn, stageChips, netText,
-    checkGrid, commitBar, commitBtn, gauges, pageEl,
+    devices, gauges, pageEl,
   };
 
   duck = createDuck(stageCanvas, { mode: 'side', pageScroll: true, centerX: 0.58, fill: 0.82 });
@@ -107,13 +95,15 @@ export function page(ctx) {
 
 export function mount(ctx) {
   unsub = ctx.store.subscribe(() => paint(ctx));
-  paint(ctx);
+  unsubStatus = ctx.link.onStatus(() => paint(ctx));
   window.addEventListener('resize', onResize);
 }
 
 export function unmount() {
   if (unsub) unsub();
   unsub = null;
+  unsubStatus?.();
+  unsubStatus = null;
   window.removeEventListener('resize', onResize);
   duck?.destroy();
   duck = null;
@@ -129,14 +119,14 @@ function paint(ctx) {
   const st = ctx.state();
   if (!el.stateText) return;
 
-  // 姿态画布：保留后端按 ID 上报的完整 15 关节数组。
-  const items = get(st, 'servos.items', []);
-  duck?.setState(st);
-  if (Array.isArray(items) && items.length) {
-    el.hintText.dataset.poseSource = 'live';
-  } else {
-    el.hintText.dataset.poseSource = get(st, 'servos.items_omitted', false) ? 'omitted' : 'none';
-  }
+  const fresh = ctx.link.online && ctx.store.get('frameFresh');
+  const inspecting = st?.servo_session && st.servos?.bus === 'taken';
+  // After maintenance, cached register samples can outlive the joint feedback.
+  if (fresh && (inspecting || ctx.link.hello?.caps?.sim)) duck?.setState(st);
+  else duck?.setState({
+    robot: fresh && hasFreshJointPositions(st?.robot) ? st.robot : undefined,
+    imu: fresh ? st?.imu : undefined,
+  });
 
   // 状态一句话
   const estop = get(st, 'estop.state');
@@ -166,7 +156,8 @@ function paint(ctx) {
 
   // 舞台上的小徽章
   const modeText = st?.mode === 'motion' ? '运动模式' : st?.mode === 'commissioning' ? '标定模式' : DASH;
-  setStageChips(ctx.state(), modeText);
+  const battery = batteryReading(st?.battery);
+  setStageChips(st, modeText, battery);
 
   // 在线/延迟（右下角）
   const age = st && st.ts ? Math.max(0, Date.now() / 1000 - st.ts) : null;
@@ -179,9 +170,8 @@ function paint(ctx) {
     h('span', {}, age == null ? '10 Hz' : `数据 ${age < 1 ? '<1' : fmt.int(age)} s 前`),
   );
 
-  // 清单
-  paintChecklist(ctx, st);
-  paintGauges(ctx, st);
+  paintDevices(ctx, st);
+  paintGauges(st, battery);
 }
 
 function setNext(btnEl, next, ctx) {
@@ -194,26 +184,8 @@ function setNext(btnEl, next, ctx) {
   btnEl.onclick = () => {
     if (next.act === 'servos') { ctx.go('/servos'); return; }
     if (next.act === 'stop') { ctx.run('pad.op', { op: 'stop' }); return; }
-    slot(ctx, next.act);
+    ctx.run('pad.op', { op: 'skill', name: next.act }).catch(() => {});
   };
-}
-
-function slot(ctx, name) {
-  ctx.run('pad.op', { op: 'skill', name }).catch(() => {});
-}
-
-function relax(ctx) {
-  ctx.run('relax', {}).catch(() => {});
-}
-
-function quickBtn(label, sub, iconName, onClick, tone = '') {
-  return h('button.remote-card', {
-    type: 'button',
-    class: tone ? `is-${tone}` : '',
-    onClick,
-  },
-  h('span.remote-icon', {}, icon(iconName, 18)),
-  h('span.remote-copy', {}, h('span.remote-label', {}, label), h('span.remote-sub', {}, sub)));
 }
 
 function gauge(label, key) {
@@ -223,22 +195,57 @@ function gauge(label, key) {
   return { el: box, v, s };
 }
 
-function setStageChips(st, modeText) {
+function setStageChips(st, modeText, battery) {
   const items = [];
   items.push(chip(modeText, st?.mode === 'motion' ? 'ok' : 'warn'));
-  const bat = get(st, 'battery.pct');
-  if (bat !== undefined) items.push(chip(`电量 ${fmt.int(bat)}%`, bat <= 20 ? 'danger' : ''));
-  const sess = st?.servo_session;
-  if (sess) items.push(chip(`接管 ${sess.holding ?? sess.online ?? DASH} 颗`, 'warn'));
+  if (battery.summary) items.push(chip(`电池 ${battery.summary}`, battery.level ? 'danger' : ''));
   el.stageChips.replaceChildren(...items);
 }
 
-/* ---------------------------------------------------------------- 清单 */
-function paintChecklist(ctx, st) {
-  const draft = get(st, 'servos.draft', {});
-  const session = st?.servo_session;
-  const dirty = Number(get(draft, 'dirty', 0)) || 0;
-  const changed = get(draft, 'changed', []);
+/* ---------------------------------------------------------------- 设备状态 */
+function maintenanceOnlineCount(st) {
+  const servos = st?.servos;
+  if (!st?.servo_session || servos?.bus !== 'taken' || servos.source !== 'robotd'
+      || !Number.isFinite(st.ts) || !Number.isFinite(servos.ts)) return null;
+  // Both timestamps use the board clock. The frame timestamp is rounded to milliseconds.
+  const age = st.ts - servos.ts;
+  if (age <= -0.001 || age >= 2.001) return null;
+  const itemIds = Array.isArray(servos.items) ? servos.items.map(row => row?.id) : null;
+  const ids = servos.ids ?? itemIds;
+  if (!Array.isArray(ids) || servos.online !== ids.length
+      || !ids.every(id => Number.isInteger(id) && id >= 0 && id < 254)) return null;
+  const responders = new Set(ids);
+  if (responders.size !== ids.length || (itemIds && (itemIds.length !== ids.length
+      || new Set(itemIds).size !== ids.length || itemIds.some(id => !responders.has(id))))) return null;
+  return ids.length;
+}
+
+function paintDevices(ctx, st) {
+  const [servoCard, imuCard, padCard] = el.devices;
+  if (!ctx.link.online || !ctx.store.get('frameFresh')) {
+    for (const device of el.devices) {
+      const waiting = ctx.link.online ? (device === servoCard ? '在线数量暂不可用' : '等待设备状态') : '等待主控连接';
+      setDeviceStatus(device, waiting);
+    }
+    return;
+  }
+  const agentSim = ctx.link.hello?.caps?.sim;
+  const management = st?.imu?.management;
+  const runtimeSim = management?.runtime?.simulated;
+  if (agentSim === true || management?.simulated === true || runtimeSim === true) {
+    setDeviceStatus(servoCard, '模拟模式');
+  } else {
+    const inMaintenance = st?.servo_session && st.servos?.bus === 'taken';
+    let count = null;
+    if (agentSim === false && management?.available === true && management.simulated === false && runtimeSim === false) {
+      count = maintenanceOnlineCount(st);
+      // robotd publishes this position array only after the full physical batch read succeeds.
+      if (count === null && hasFreshJointPositions(st?.robot)) count = st.robot.state.joints.length;
+    }
+    const text = count === null ? '在线数量暂不可用' : `${count} 颗在线`;
+    setDeviceStatus(servoCard, inMaintenance ? `${text} · 调试中` : text,
+      count > 0 && !inMaintenance ? 'done' : 'todo');
+  }
 
   const imu = st?.imu || {};
   const wizard = imu.wizard || {};
@@ -256,21 +263,6 @@ function paintChecklist(ctx, st) {
   const padDone = Boolean(pad.connected || pad.virtual);
   const bound = Object.keys(pad.bindings || {}).length;
 
-  const mode = st?.mode;
-  const written = mode === 'motion';
-
-  const servosDone = dirty > 0;
-  const servoOnline = Number(get(st, 'servos.online'));
-  const servoCalibrationComplete = get(st, 'servos.calibration.complete') === true;
-  const servoReadLive = Boolean(session && get(st, 'servos.bus') === 'taken');
-  const servoStatusText = servoReadLive
-    ? `${session.online ?? (Number.isFinite(servoOnline) ? servoOnline : 0)}/15 颗在线`
-    : '总线尚未由 Studio 接管，当前未读取在线数量';
-  const servoTaskText = dirty > 0
-    ? `已调整 ${dirty || changed.length} 颗，草稿待提交`
-    : servoCalibrationComplete
-      ? '0 位和方向标定已完成'
-      : '待完成 0 位和方向标定';
   const imuDeviceText = imuReady
     ? `传感器在线${imu.model ? ` · ${imu.model}` : get(imuManagement, 'runtime.model') ? ` · ${get(imuManagement, 'runtime.model')}` : ''}`
     : `设备状态未就绪：${imu.device_reason || imu.reason || imuManagement.error || '等待最新状态'}`;
@@ -285,65 +277,20 @@ function paintChecklist(ctx, st) {
           : imuReady
             ? '待完成机体对齐标定'
             : '设备恢复后再进行机体对齐标定';
-  const items = [
-    {
-      n: 1, title: '舵机 0 位',
-      state: servoCalibrationComplete && dirty === 0 ? 'done' : 'todo',
-      text: `${servoStatusText}；${servoTaskText}`,
-      go: '/servos',
-    },
-    {
-      n: 2, title: 'IMU 方向',
-      state: !imuReady ? 'fail' : imuDone ? 'done' : solved ? 'done' : 'todo',
-      text: `${imuDeviceText}；${imuTaskText}`,
-      go: '/imu',
-    },
-    {
-      n: 3, title: '手柄',
-      state: padDone ? 'done' : 'todo',
-      text: pad.connected
-        ? `${pad.name || '手柄'}已连上，绑了 ${bound} 个键`
-        : pad.virtual
-          ? '网页虚拟手柄正在使用，实体手柄还没连'
-          : '插上 USB 手柄，或用网页虚拟手柄',
-      go: '/pad',
-    },
-    {
-      n: 4, title: '写入主控',
-      state: written ? 'done' : 'todo',
-      text: written ? '已写入并切到运动模式' : '前三项完成后，一次写入',
-      go: '/settings',
-    },
-  ];
+  setDeviceStatus(imuCard, `${imuDeviceText}。${imuTaskText}`, !imuReady ? 'fail' : imuDone || solved ? 'done' : 'todo');
+  const padText = pad.connected
+    ? `${pad.name || '手柄'}已连接，已绑定 ${bound} 个按键`
+    : pad.virtual ? '正在使用虚拟手柄' : '可连接 USB 手柄或打开虚拟手柄';
+  setDeviceStatus(padCard, padText, padDone ? 'done' : 'todo');
+}
 
-  if (!checklistNodes) {
-    checklistNodes = items.map((it) => {
-      const index = h('span.idx');
-      const title = h('span.ct', it.title);
-      const text = h('span.cs');
-      const node = h('button', {
-        class: 'check-item', type: 'button',
-        onclick: () => ctx.go(it.go),
-      }, h('div.top', {}, index, title), text);
-      return { node, index, text };
-    });
-    el.checkGrid.replaceChildren(...checklistNodes.map((parts) => parts.node));
-  }
-  items.forEach((it, i) => {
-    const parts = checklistNodes[i];
-    parts.node.dataset.state = it.state;
-    const index = it.state === 'done' ? '✓' : String(it.n);
-    if (parts.index.textContent !== index) parts.index.textContent = index;
-    if (parts.text.textContent !== it.text) parts.text.textContent = it.text;
-  });
-
-  const ready = servosDone && (imuDone || solved) && padDone && !written;
-  el.commitBar.hidden = !ready;
-  el.commitBtn.disabled = !ready || !ctx.link.online;
+function setDeviceStatus({ button, detail }, text, state = 'todo') {
+  if (button.dataset.state !== state) button.dataset.state = state;
+  if (detail.textContent !== text) detail.textContent = text;
 }
 
 /* ---------------------------------------------------------------- 仪表 */
-function paintGauges(ctx, st) {
+function paintGauges(st, battery) {
   const temp = get(st, 'cpu.temp');
   const q = (key) => el.gauges?.querySelector(`[data-key="${key}"]`) || null;
 
@@ -351,11 +298,7 @@ function paintGauges(ctx, st) {
     get(st, 'cpu.load') === undefined ? '负载 —' : `负载 ${fmt.f2(get(st, 'cpu.load'))}`,
     temp !== undefined && temp >= 80 ? 'bad' : temp !== undefined && temp >= 70 ? 'warn' : '');
 
-  const pct = get(st, 'battery.pct');
-  const volt = get(st, 'battery.v');
-  writeGauge(q('battery'), pct === undefined ? DASH : fmt.int(pct), '%',
-    volt === undefined ? '电压 —' : `${fmt.f2(volt)} V · 误差约 ±15%`,
-    pct !== undefined && pct <= 10 ? 'bad' : pct !== undefined && pct <= 20 ? 'warn' : '');
+  writeGauge(q('battery'), battery.value, battery.unit, battery.detail, battery.level);
 
   const near = get(st, 'tof.nearest_mm');
   const action = get(st, 'tof.avoid.action');
@@ -387,7 +330,8 @@ function writeGauge(box, value, unit, sub, kind) {
   if (!box) return;
   const v = box.querySelector('.gv');
   const s = box.querySelector('.gs');
-  v.replaceChildren(h('span.live-num', String(value)), unit ? h('span.unit', unit) : null);
+  v.replaceChildren(h('span.live-num', String(value)));
+  if (unit) v.append(h('span.unit', unit));
   s.textContent = sub;
   box.classList.toggle('is-warn', kind === 'warn');
   box.classList.toggle('is-bad', kind === 'bad');
@@ -398,64 +342,4 @@ function slotCN(slot) {
     walk: '走路', sitstand: '坐下站起', ground_pick: '捡东西',
     kick_left: '左踢', kick_right: '右踢', roulade: '前滚翻', stand: '站好',
   }[slot] || slot || DASH;
-}
-
-/* ---------------------------------------------------------------- 写入主控 */
-async function openCommit(ctx) {
-  let dry;
-  try {
-    dry = await ctx.run('servo.commit_draft', { dry_run: true });
-  } catch {
-    return;
-  }
-  const diff = dry?.diff || {};
-  const rows = Object.entries(diff).map(([sid, d]) => {
-    const before = d.before || {};
-    const after = d.after || {};
-    const parts = [];
-    for (const [k, label] of [['offset', '0 位'], ['direction', '方向'], ['min', '下限'], ['max', '上限']]) {
-      if (after[k] !== undefined && after[k] !== before[k]) {
-        parts.push(`${label} ${before[k] ?? '—'} → ${after[k]}`);
-      }
-    }
-    return h('tr', {}, h('td.mono', sid), h('td', parts.join('；') || '（无差异）'));
-  });
-
-  const st = ctx.state() || {};
-  const imuPending = Boolean(get(st, 'imu.wizard.result.ok')) && !get(st, 'imu.calibrated');
-
-  const body = h('div.stack', {},
-    h('div.note.note-warn', {}, icon('alert', 15),
-      h('div', {}, '写入后会落到舵机 EEPROM 和 state_dir 里的标定文件。写完自动切运动模式，主程序接管。')),
-    rows.length
-      ? h('table.table', {},
-        h('thead', {}, h('tr', {}, h('th', '舵机 ID'), h('th', '将要改成'))),
-        h('tbody', {}, ...rows))
-      : h('div', {}, `没有待写入的舵机差异（后端报告 ${dry?.changed ?? 0} 处改动）。`),
-    imuPending
-      ? h('div.note.note-ok', {}, icon('info', 15), h('div', {}, 'IMU 标定也会一起写入（解算已通过、还没落盘）。'))
-      : null);
-
-  const ok = await ctx.confirm({
-    title: '写入主控',
-    sub: `共 ${dry?.changed ?? rows.length} 处改动`,
-    body,
-    okText: '确认写入',
-    wide: true,
-  });
-  if (!ok) return;
-
-  try {
-    const res = await ctx.run('servo.commit_draft', {});
-    if (imuPending) {
-      try {
-        await link.cmd('imu.op', { op: 'commit' });
-      } catch (err) {
-        ctx.toast(`舵机已写入，但 IMU 标定没写进去：${err.message}`, 'warn', 6000);
-      }
-    }
-    ctx.toast(`已写入 ${res?.items ?? '—'} 颗舵机，切换到运动模式`, 'ok', 4200);
-  } catch {
-    /* ctx.run 已经 toast 过服务端原文 */
-  }
 }

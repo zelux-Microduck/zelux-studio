@@ -4,8 +4,7 @@
 *::before,
 *::after { box-sizing: border-box; }
 
-/* 作者样式会盖过浏览器的默认 [hidden]{display:none}（.commit-bar 就是 display:flex），
-   所以显式声明一次——否则 hidden=true 的元素照样显示出来。 */
+/* 保证使用 flex 或 grid 布局的组件也遵守 hidden 属性。 */
 [hidden] { display: none !important; }
 
 html, body { height: 100%; }
