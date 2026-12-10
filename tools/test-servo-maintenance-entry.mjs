@@ -68,6 +68,38 @@ assert.equal(maintenanceView({ servos: { maintenance: { ...other, joints: [other
 const native = { ...other, layout_id: 'microduck-15', target: 2048, ticks_per_turn: 4096, unit: 'ticks', position_max: 4095,
   joints: JOINTS.map(({id,key}) => ({ id, name: key })) };
 assert.equal(maintenanceView({ servos: { maintenance: native } }).model, true);
+const poseProfile = { ...native, capabilities: { goal: true, torque: true } };
+const poseState = { servos: { maintenance: poseProfile }, servo_session: { since: 1 } };
+assert.equal(maintenanceView(poseState).operations.pose, false, 'old agents must never receive the immediate pose command');
+poseState.servos.capabilities = { feedback_pose: true };
+assert.equal(maintenanceView(poseState).operations.pose, true);
+
+const handler = source.slice(source.indexOf('const poseSelect ='), source.indexOf('const centerAllBtn ='));
+let change, resolvePose;
+const select = { options: [{}], setAttribute() {}, removeAttribute() {} };
+const messages = [];
+const poseCtx = { state: () => poseState, run(name, args, opts) {
+  assert.equal(name, 'servo.pose');
+  assert.equal(args.name, 'zero');
+  assert.ok(opts.timeout > 120000);
+  return new Promise(resolve => { resolvePose = resolve; });
+} };
+vm.runInNewContext(handler, { ctx: poseCtx, session: () => true, maintenanceView, pageCtx: poseCtx,
+  el: { poseSelect: select }, paint: () => { select.disabled = false; },
+  POSE_OPTIONS: [{ value: '', label: '选择官方姿势…' }, { value: 'zero', label: '官方零位' }],
+  selectEl: (_, __, callback) => { change = callback; return select; },
+  toast: (...args) => messages.push(args) });
+for (const confirmed of [false, true]) {
+  const before = messages.length;
+  const pending = change('zero');
+  assert.equal(select.disabled, true);
+  assert.equal(messages.length, before, 'no arrival toast while hardware is moving');
+  await change('zero'); // disabled duplicate cannot enqueue another movement
+  resolvePose({ confirmed });
+  await pending;
+  assert.equal(messages.at(-1)[1], confirmed ? 'ok' : 'warn');
+  assert.equal(select.disabled, false);
+}
 assert.equal(maintenanceView({ servos: { maintenance: { ...native, joints: [...native.joints].reverse() } } }).model, true);
 assert.equal(maintenanceView({ servos: { maintenance: { ...native, ticks_per_turn: 8192 } } }).model, false);
 assert.equal(maintenanceView({ servos: { maintenance: { ...native, joints: native.joints.map(j => ({ ...j, name: 'other' })) } } }).model, false);

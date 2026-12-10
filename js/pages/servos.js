@@ -59,12 +59,23 @@ export function page(ctx) {
     h('button', { type: 'button', 'aria-pressed': 'true', 'data-v': 'side' }, '侧视'),
     h('button', { type: 'button', 'aria-pressed': 'false', 'data-v': 'front' }, '正视'));
 
-  const poseSelect = selectEl(POSE_OPTIONS, '', (v) => {
-    if (!v || !session(ctx) || !maintenanceView(ctx.state()).operations.pose) return;
+  const poseSelect = selectEl(POSE_OPTIONS, '', async (v) => {
+    if (!v || poseSelect.disabled || !session(ctx) || !maintenanceView(ctx.state()).operations.pose) return;
+    const label = POSE_OPTIONS.find(option => option.value === v).label;
     poseSelect.value = '';
-    ctx.run('servo.pose', { name: v }).then((res) => {
-      toast(`已到「${v}」姿势（${res?.speed ?? '—'} 步/秒）`, 'ok');
-    }).catch(() => {});
+    poseSelect.disabled = true;
+    poseSelect.setAttribute('aria-busy', 'true');
+    poseSelect.options[0].text = `正在缓慢移至${label}…`;
+    try {
+      const res = await ctx.run('servo.pose', { name: v }, { timeout: 130000 });
+      if (res?.confirmed === true) toast(`15 颗舵机已到达${label}`, 'ok');
+      else toast(`${label}尚未确认到位`, 'warn');
+    } catch { /* ctx.run displays the device error */ }
+    finally {
+      poseSelect.removeAttribute('aria-busy');
+      poseSelect.options[0].text = POSE_OPTIONS[0].label;
+      if (el.poseSelect === poseSelect && pageCtx === ctx) paint(ctx);
+    }
   }, { label: '官方姿势' });
 
   const centerAllBtn = btn('一键中位', { kind: 'primary', onClick: () => centerServos(ctx, maintenanceView(ctx.state()).joints.map(joint => joint.id)) });
@@ -83,7 +94,7 @@ export function page(ctx) {
       h('div.divider'),
       h('div.row.wrap', {},
         holdAllBtn, relaxAllBtn),
-      h('div.hint-line', {}, '「松开」会卸力，鸭子会软下来——扶一下。急停请按顶栏红键。')));
+      h('div.hint-line', {}, '执行官方姿势时请全程支撑机体。动作失败或连接中断时会尝试全部卸力；需要立即松开可按顶栏急停。')));
 
   const board = h('div.srv-board');
   const scroll = h('div.srv-scroll', {}, board);
@@ -224,7 +235,8 @@ function paint(ctx) {
     buildTable(ctx, items, view);
   }
   updateRows(items, draft, sess, view);
-  el.poseSelect.disabled = !online || !sess || !view.model || !caps.pose;
+  el.poseSelect.disabled = !online || !sess || !caps.pose || el.poseSelect.hasAttribute('aria-busy');
+  el.poseSelect.title = sess && view.model && !caps.pose ? '请更新配套的设备 Agent 和舵机驱动以启用受控回位' : '';
   el.centerAllBtn.disabled = !online || !sess || !caps.center;
   el.centerUndoBtn.disabled = !online || !sess || !caps.restore;
   el.readAllBtn.disabled = !online || !sess || !caps.read;

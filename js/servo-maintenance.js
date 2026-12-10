@@ -31,7 +31,7 @@ export function maintenanceView(state) {
       center, restore: caps.restore === true, read: caps.read === true, torque: caps.torque === true,
       single_goal: Boolean(caps.goal === true && position), direction: caps.software_direction === true,
       registers: stsEditor, trim: stsEditor,
-      pose: model && caps.goal === true && caps.torque === true,
+      pose: model && caps.goal === true && caps.torque === true && servos.capabilities?.feedback_pose === true,
     },
   };
 }
