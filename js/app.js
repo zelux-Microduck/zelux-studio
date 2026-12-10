@@ -127,6 +127,10 @@ function startShell() {
       store.set({ st, stAt: Date.now(), frameFresh: link.online });
     });
     link.onLatency((ms) => updateLatency(ms));
+    link.onEvent((name, data) => {
+      if (name === 'ai.wake') toast(data.label ? `已听到「${data.label}」` : '已识别唤醒词', 'info', 1500);
+      if (name === 'ai.wake_ready') toast('请说话', 'ok', 3000);
+    });
     link.onStatus((status, l, detail) => {
       updateConn(status, detail);
       if (status !== 'open') expireReadings();

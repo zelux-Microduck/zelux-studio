@@ -4,13 +4,7 @@
 import {
   h, icon, btn, card, chip, fmt, get, DASH, switchEl, toast,
 } from '../ui.js';
-
-const STATE_SAY = {
-  idle: '空闲',
-  listening: '在听',
-  thinking: '在想',
-  speaking: '在说',
-};
+import { voiceHold } from '../voice-hold.js';
 
 let unsub = null;
 let unsubEvent = null;
@@ -19,37 +13,49 @@ let el = {};
 let messages = [];
 let skills = [];
 let thinking = false;
-let holding = false;
+let releaseMic = null;
 let streamingNode = null;
 let replyMark = 0;
 let cfgLoaded = false;
+let savedWake = null;
+let configRequest = null;
+let configSocket = null;
+let nextConfigRead = 0;
+let speakerReadAt = 0;
 
 export function page(ctx) {
   ctxRef = ctx;
   messages = [];
   skills = [];
   thinking = false;
-  holding = false;
   streamingNode = null;
   replyMark = 0;
   cfgLoaded = false;
+  savedWake = null;
+  configRequest = null;
+  configSocket = null;
+  nextConfigRead = 0;
+  speakerReadAt = 0;
 
   /* ---------------- 语音 ---------------- */
   const micBtn = h('button', {
     class: 'mic-btn', type: 'button', 'data-state': 'idle',
     'aria-label': '按住说话', title: '按住说话，松开发送',
   }, icon('mic', 34));
-  const micState = h('div.mic-state', {}, '空闲');
-  const micHint = h('div.mic-hint', {}, '按住说话，松开发送。没有麦克风就打字。');
+  const micState = h('div.mic-state', { role: 'status' }, '正在读取语音状态');
+  const micHint = h('div.mic-hint');
   const latChip = h('span', {}, '');
+  const outputLevel = btn('扬声器设置', { onClick: () => ctx.go('/hardware') });
+  outputLevel.hidden = true;
 
-  const voiceCard = card({ title: '语音', sub: '端到端目标 < 2 s' },
+  const stopVoice = btn('停止语音', { onClick: () => ctx.run('ai.op', { op: 'voice_stop' }).catch(() => {}) });
+  const voiceCard = card({ title: '语音', actions: [stopVoice] },
     h('div.mic-zone', {}, micBtn, micState, micHint),
     h('div.row-between', { style: { marginTop: '10px' } },
-      h('span.hint-line', {}, '唤醒 / ASR / TTS 能力由后端探测'),
+      outputLevel,
       latChip));
 
-  bindMic(micBtn);
+  releaseMic = bindMic(micBtn, ctx);
 
   /* ---------------- 对话 ---------------- */
   const chat = h('div.chat', { role: 'log', 'aria-live': 'polite' });
@@ -79,15 +85,43 @@ export function page(ctx) {
   const provider = h('input.input.mono', { placeholder: 'openai_compatible', 'aria-label': '提供方' });
   const keyChip = h('span', {});
   const saveBtn = btn('保存配置', { kind: 'primary', onClick: () => saveCfg() });
-  const testBtn = btn('测一下', { icon: 'bolt', onClick: () => testCfg() });
+  const testBtn = btn('测试已保存的模型', { icon: 'bolt', onClick: () => testCfg() });
   const cfgResult = h('div.hint-line', {});
+  const choice = (value, label) => h('option', { value }, label);
+  const field = (label, control) => h('label.field', {}, h('span.field-label', label), control);
+  const mode = h('select.input', {}, choice('cloud', '云端模型'), choice('local', '主控本地模型'));
+  const localModel = h('input.input', { placeholder: 'local' });
+  const voice = h('select.input');
+  const style = h('select.input', {}, choice('normal', '常规'), choice('roast', '吐槽'));
+  const wake = h('input', { type: 'checkbox' });
+  const keyword = h('input.input', { placeholder: '小鸭小鸭' });
+  const preset = h('select.input');
+  const presetName = h('input.input', { placeholder: '输入新预设名' });
+  const preview = btn('试听音色', { onClick: () =>
+    ctx.run('ai.op', { op: 'voice_preview', voice_id: voice.value }, { timeout: 30000 }).catch(() => {}) });
+  const localField = field('本地模型名', localModel);
+  const extras = h('div.model-form', { hidden: true },
+    field('对话模型来源', mode), localField, field('音色', voice), preview,
+    field('说话风格', style), field('启用语音唤醒', wake), field('模型支持的唤醒词', keyword));
+  const cloudPresets = h('div.model-form', { hidden: true },
+    field('云端预设', preset), field('将当前云端配置另存为', presetName));
+  const cloudFields = h('div.model-form', { hidden: true },
+    field('Base URL', baseUrl), field('云端模型名', modelName),
+    h('label.field.full', {}, h('span.field-label', 'API Key', keyChip), apiKey), field('Provider', provider));
+  function showModelFields() {
+    const local = !extras.hidden && mode.value === 'local';
+    localField.hidden = !local;
+    cloudFields.hidden = local;
+    cloudPresets.hidden = extras.hidden || local;
+  }
+  mode.addEventListener('change', showModelFields);
+  preset.addEventListener('change', async () => {
+    if (!preset.value) return;
+    try { applyCfg(await ctx.run('ai.op', { op: 'config', cloud_preset: preset.value })); }
+    catch { await loadConfig(true); }
+  });
 
-  const modelCard = card({ title: '模型配置', sub: 'Key 只显示打码值' },
-    h('div.model-form', {},
-      h('label.field', {}, h('span.field-label', 'Base URL'), baseUrl),
-      h('label.field', {}, h('span.field-label', '模型'), modelName),
-      h('label.field.full', {}, h('span.field-label', 'API Key', keyChip), apiKey),
-      h('label.field', {}, h('span.field-label', 'Provider'), provider)),
+  const modelCard = card({ title: '模型配置' }, extras, cloudFields, cloudPresets,
     h('div.row', { style: { marginTop: '10px' } }, saveBtn, testBtn, cfgResult));
 
   const pageEl = h('div.page', {},
@@ -103,7 +137,8 @@ export function page(ctx) {
   el = {
     micBtn, micState, micHint, latChip, chat, chatInput, skillGrid, skillNote,
     baseUrl, modelName, apiKey, provider, keyChip, cfgResult, chips: pageEl.querySelector('#ai-chips'),
-    saveBtn, testBtn,
+    saveBtn, testBtn, mode, localModel, voice, style, wake, keyword, preset, presetName, extras, cloudFields,
+    showModelFields, stopVoice, outputLevel,
   };
 
   renderChat();
@@ -116,10 +151,11 @@ export function mount(ctx) {
   unsubEvent = ctx.link.onEvent((name, data) => onEvent(name, data));
   paint(ctx);
   loadSkills();
-  loadConfig();
 }
 
 export function unmount() {
+  releaseMic?.();
+  releaseMic = null;
   if (unsub) unsub();
   if (unsubEvent) unsubEvent();
   unsub = null;
@@ -135,14 +171,39 @@ export function unmount() {
 function paint(ctx) {
   const st = ctx.state() || {};
   const ai = st.ai || {};
+  if (ctx.link.online) {
+    if (configSocket !== ctx.link.ws) {
+      configSocket = ctx.link.ws;
+      cfgLoaded = false;
+      savedWake = null;
+      configRequest = null;
+      nextConfigRead = 0;
+      speakerReadAt = 0;
+    }
+    if (!cfgLoaded && !configRequest && Date.now() >= nextConfigRead) void loadConfig();
+  }
   let state = 'idle';
   if (ai.speaking) state = 'speaking';
   else if (ai.listening) state = 'listening';
-  else if (thinking) state = 'thinking';
+  else if (ai.thinking || thinking) state = 'thinking';
 
-  el.micBtn.dataset.state = state;
-  el.micState.textContent = STATE_SAY[state] || '空闲';
-  el.micBtn.disabled = !ctx.link.online || ai.ready === false;
+  el.micBtn.dataset.state = ctx.link.online ? state : 'idle';
+  const modern = ai.capture?.version >= 1;
+  if (modern && ctx.link.online && !document.hidden && Date.now() >= speakerReadAt) {
+    speakerReadAt = Date.now() + 15000;
+    const button = el.outputLevel;
+    ctx.cmd('hardware.op', { op: 'speaker_status' }).then(({ speaker }) => {
+      if (button !== el.outputLevel) return;
+      button.hidden = !speaker?.available;
+      button.textContent = speaker?.muted ? '扬声器已静音' : `扬声器音量 ${speaker?.volume ?? '—'}%`;
+    }).catch(() => {});
+  }
+  const micReady = modern ? ai.capture.available && ai.asr && ai.asr !== 'none' : ai.ready !== false;
+  el.micBtn.disabled = !ctx.link.online || !micReady;
+  el.saveBtn.disabled = !ctx.link.online || !cfgLoaded;
+  el.testBtn.disabled = !ctx.link.online || !cfgLoaded;
+  el.stopVoice.hidden = !modern;
+  el.stopVoice.disabled = !ctx.link.online || !(ai.speaking || ai.listening || ai.thinking || thinking);
 
   const lat = ai.latency_ms;
   const budget = ai.budget_ms || 2000;
@@ -151,60 +212,79 @@ function paint(ctx) {
       ? chip('时延 —')
       : chip(`${fmt.int(lat)} ms${lat < budget ? ' · 达标' : ' · 超 2 s'}`, lat < budget ? 'ok' : 'warn'));
 
+  const model = ({ local: '本地模型', cloud: '云端模型' })[ai.model_mode] || '模型';
+  const modelChip = !ctx.link.online ? '模型状态待确认' : ({ ready: model + '可用', configured: model + '已配置', unavailable: model + '未就绪',
+    unconfigured: model + '未配置' })[ai.model_status] || (ai.ready ? '模型已配置' : '模型状态待确认');
+  const endpoint = value => value == null ? '待验证' : value ? '可用' : '上次打开失败';
   el.chips.replaceChildren(
-    chip(ai.ready ? '模型就绪' : '没配模型', ai.ready ? 'ok' : 'danger'),
+    chip(modelChip, ctx.link.online && ai.model_status === 'ready' ? 'ok' : ''),
     chip(`${ai.skills ?? 0} 个技能`),
-    ai.skills_failed ? chip(`${ai.skills_failed} 个技能坏了`, 'warn') : null,
+    ...(ai.skills_failed ? [chip(`${ai.skills_failed} 个技能加载失败`, 'warn')] : []),
     chip(`ASR ${ai.asr || '—'}`),
     chip(`TTS ${ai.tts || '—'}`),
+    ...(modern ? [chip(`麦克风${endpoint(ai.capture.mic_available)}`),
+      chip(`扬声器${endpoint(ai.capture.speaker_available)}`)] : []),
   );
 
-  if (ai.ready === false) {
-    el.micHint.textContent = '模型还没配：先在下面填 base_url 和 key，就能说话。';
-  } else if (state === 'listening') {
-    el.micHint.textContent = '在听…松开就发出去。';
-  } else if (state === 'thinking') {
-    el.micHint.textContent = '在想…';
-  } else if (state === 'speaking') {
-    el.micHint.textContent = '在说…点「停止」可以打断。';
-  } else {
-    el.micHint.textContent = '按住说话，松开发送。没有麦克风就打字。';
-  }
+  const [label, hint] = microphoneText(ai, state, ctx.link.online);
+  if (el.micState.textContent !== label) el.micState.textContent = label;
+  if (el.micHint.textContent !== hint) el.micHint.textContent = hint;
+}
+
+function microphoneText(ai, state, online) {
+  if (!online) return ['主控未连接', '连接恢复后可使用语音。'];
+  const capture = ai.capture || {};
+  if (capture.phase === 'wake_feedback') return ['已唤醒', '听到提示音或看到「请说话」后提问。'];
+  if (state === 'listening') return capture.source === 'wake'
+    ? ['请说话', '说完稍停，机器人会自动回答。']
+    : ['正在录音', '松开后发送。'];
+  if (state === 'speaking') return ['正在播报', capture.version >= 1 ? '可点「停止语音」打断。' : ''];
+  if (state === 'thinking') return ['正在处理', ''];
+  const enabled = capture.wake_enabled ?? savedWake?.enabled;
+  const word = capture.wake_keyword || savedWake?.keyword;
+  const label = enabled == null ? '空闲' : `语音唤醒已${enabled ? '开启' : '关闭'}${word ? ` ·「${word}」` : ''}`;
+  if (capture.version >= 1) {
+    if (!ai.asr || ai.asr === 'none') return [label, '语音识别引擎未就绪，可打字使用技能。'];
+    if (!capture.available || capture.mic_available === false)
+      return [label, capture.error || '麦克风未就绪，请检查 HAT 扩展板的输入。'];
+    if (enabled && (ai.wake === 'ptt' || ai.wake === 'none')) return [label, '唤醒引擎未就绪，可按住说话。'];
+    if (enabled && capture.wake_monitoring === true && capture.mic_available === true && ai.wake && word)
+      return [`正在等待「${word}」`, '听到提示音或看到「请说话」后提问，也可按住说话。'];
+  } else if (ai.ready === false) return ['语音未就绪', '可检查下方模型配置，或打字使用技能。'];
+  return [label, '按住说话，松开发送。'];
 }
 
 /* ---------------------------------------------------------------- 语音 */
-function bindMic(mic) {
-  const start = async (e) => {
+function bindMic(mic, ctx) {
+  const hold = voiceHold(ctx);
+  const cancel = () => { void hold.finish(true); };
+  const hidden = () => { if (document.hidden) cancel(); };
+  mic.addEventListener('pointerdown', e => {
+    if (!e.isPrimary || e.button !== 0) return;
     e.preventDefault();
-    if (!ctxRef || holding) return;
-    holding = true;
     mic.setPointerCapture?.(e.pointerId);
-    try {
-      await ctxRef.run('ai.op', { op: 'listen', on: true });
-    } catch {
-      holding = false;
-    }
-  };
-  const stop = async () => {
-    if (!ctxRef || !holding) return;
-    holding = false;
-    try {
-      await ctxRef.run('ai.op', { op: 'listen', on: false }, { timeout: 30000 });
-    } catch { /* 已提示 */ }
-  };
-  mic.addEventListener('pointerdown', start);
-  mic.addEventListener('pointerup', stop);
-  mic.addEventListener('pointercancel', stop);
-  mic.addEventListener('pointerleave', () => { if (holding) stop(); });
+    hold.start();
+  });
+  mic.addEventListener('pointerup', e => { if (e.isPrimary) void hold.finish(); });
+  mic.addEventListener('pointercancel', cancel);
+  mic.addEventListener('lostpointercapture', cancel);
+  mic.addEventListener('blur', cancel);
+  window.addEventListener('blur', cancel);
+  document.addEventListener('visibilitychange', hidden);
   mic.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.code === 'Space') {
       e.preventDefault();
-      if (!holding) start(e); else stop();
+      if (!e.repeat) hold.start();
     }
   });
   mic.addEventListener('keyup', (e) => {
-    if (e.key === 'Enter' || e.code === 'Space') stop();
+    if (e.key === 'Enter' || e.code === 'Space') void hold.finish();
   });
+  return () => {
+    cancel();
+    window.removeEventListener('blur', cancel);
+    document.removeEventListener('visibilitychange', hidden);
+  };
 }
 
 /* ---------------------------------------------------------------- 事件 */
@@ -236,8 +316,6 @@ function onEvent(name, data) {
   } else if (name === 'ai.error') {
     thinking = false;
     if (data.error) toast(data.error, 'error', 6000);
-  } else if (name === 'ai.wake') {
-    toast(`唤醒：${data.label || ''}`, 'ok', 1600);
   } else if (name === 'ai.latency') {
     if (data.total != null) {
       const budget = data.budget || 2000;
@@ -263,7 +341,7 @@ function renderChat() {
   if (!messages.length) {
     el.chat.replaceChildren(h('div.empty', {},
       h('strong', {}, '还没有对话'),
-      h('p', {}, '按住左边的麦克风说话，或者在下面打字。技能命中时会直接执行，不走大模型。')));
+      h('p', {}, '按住麦克风说话，或在下方输入问题。')));
     return;
   }
   el.chat.replaceChildren(...messages.map((m) => {
@@ -412,14 +490,19 @@ async function installSkill() {
 }
 
 /* ---------------------------------------------------------------- 模型配置 */
-async function loadConfig() {
+async function loadConfig(force = false) {
   const ctx = ctxRef;
-  if (!ctx || !ctx.link.online || cfgLoaded) return;
+  if (!ctx || !ctx.link.online || configRequest || (cfgLoaded && !force)) return;
+  const request = {};
+  configRequest = request;
   try {
     const res = await ctx.cmd('ai.op', { op: 'config' });
-    applyCfg(res || {});
+    if (request !== configRequest || ctx !== ctxRef) return;
     cfgLoaded = true;
-  } catch { /* 配置项读不到不算错，页面照样能用 */ }
+    applyCfg(res || {});
+    paint(ctx);
+  } catch { nextConfigRead = Date.now() + 5000; }
+  finally { if (request === configRequest) configRequest = null; }
 }
 
 function applyCfg(cfg) {
@@ -427,6 +510,22 @@ function applyCfg(cfg) {
   el.baseUrl.value = cfg.base_url || '';
   el.modelName.value = cfg.model || '';
   el.provider.value = cfg.provider || '';
+  savedWake = typeof cfg.wake_enabled === 'boolean' ? { enabled: cfg.wake_enabled, keyword: cfg.wake_keyword } : null;
+  el.extras.hidden = !('model_mode' in cfg);
+  if (!el.extras.hidden) {
+    const options = entries => entries.map(item => h('option', { value: item.id }, item.name || item.id));
+    el.mode.value = cfg.model_mode;
+    el.localModel.value = cfg.local_model || 'local';
+    el.voice.replaceChildren(...options(cfg.voices || []));
+    el.voice.value = cfg.voice_id || '';
+    el.style.value = cfg.voice_style || 'normal';
+    el.wake.checked = !!cfg.wake_enabled;
+    el.keyword.value = cfg.wake_keyword || '';
+    el.preset.replaceChildren(h('option', { value: '' }, '自定义'), ...options(cfg.cloud_presets || []));
+    el.preset.value = cfg.cloud_preset || '';
+    el.presetName.value = '';
+  }
+  el.showModelFields();
   el.apiKey.value = '';
   el.apiKey.placeholder = cfg.api_key || (cfg.has_key ? 'sk-***' : 'sk-…');
   el.keyChip.replaceChildren(
@@ -436,17 +535,24 @@ function applyCfg(cfg) {
 async function saveCfg() {
   const ctx = ctxRef;
   if (!ctx) return;
-  const args = {
-    op: 'config',
+  const args = { op: 'config' };
+  if (!el.cloudFields.hidden) Object.assign(args, {
     base_url: el.baseUrl.value.trim(),
     model: el.modelName.value.trim(),
     provider: el.provider.value.trim() || 'openai_compatible',
-  };
+  });
   const key = el.apiKey.value.trim();
-  if (key) args.api_key = key;
+  if (!el.extras.hidden) {
+    Object.assign(args, { model_mode: el.mode.value, local_model: el.localModel.value.trim(),
+      voice_style: el.style.value, wake_enabled: el.wake.checked, wake_keyword: el.keyword.value.trim() });
+    if (el.voice.value) args.voice_id = el.voice.value;
+    if (!el.cloudFields.hidden && el.presetName.value.trim()) args.save_cloud_preset = el.presetName.value.trim();
+  }
+  if (!el.cloudFields.hidden && key) args.api_key = key;
   try {
     const res = await ctx.run('ai.op', args);
     applyCfg(res || {});
+    paint(ctx);
     el.cfgResult.textContent = '已保存。';
     cfgLoaded = true;
     toast('模型配置已保存', 'ok');
