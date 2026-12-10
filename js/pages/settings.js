@@ -4,6 +4,7 @@
 import {
   h, icon, btn, card, chip, fmt, get, DASH, toast, copyText, askDialog,
 } from '../ui.js';
+import { hostPowerClick, dismissHostPower } from '../host-power.js';
 let unsub = null;
 let ctxRef = null;
 let el = {};
@@ -66,11 +67,11 @@ export function page(ctx) {
   /* ---------------- 电源 ---------------- */
   const powerCard = card({ title: '电源与登录' },
     h('div.set-row', {},
-      h('div', {}, h('div.t', '重启主控'), h('div.d', '舵机保持当前姿势，不断电；约 40 秒回来。')),
-      btn('重启', { kind: 'warn', onClick: () => power('reboot') })),
+      h('div', {}, h('div.t', '重启主控'), h('div.d', '主控重新启动期间，Studio 会断开连接。')),
+      btn('重启', { kind: 'warn', onClick: hostPowerClick(ctx, 'reboot') })),
     h('div.set-row', {},
-      h('div', {}, h('div.t', '关机'), h('div.d', '先让它坐下或扶着它——断电会直接趴下。')),
-      btn('关机', { kind: 'danger', onClick: () => power('poweroff') })),
+      h('div', {}, h('div.t', '关机'), h('div.d', '关闭主控操作系统。舵机供电取决于接线。')),
+      btn('关机', { kind: 'danger', onClick: hostPowerClick(ctx, 'poweroff') })),
     h('div.set-row', {},
       h('div', {}, h('div.t', '退出登录'), h('div.d', '清掉这台浏览器上的会话 cookie。')),
       btn('退出', { onClick: () => ctx.logout() })));
@@ -95,6 +96,7 @@ export function mount(ctx) {
 }
 
 export function unmount() {
+  dismissHostPower();
   if (unsub) unsub();
   unsub = null;
   ctxRef = null;
@@ -289,24 +291,4 @@ async function copyDiag() {
   const text = el.diagPre.textContent || '';
   const ok = await copyText(text);
   toast(ok ? '诊断信息已复制' : '复制失败，手动选中复制', ok ? 'ok' : 'warn');
-}
-
-/* ---------------------------------------------------------------- 电源 */
-async function power(what) {
-  const ctx = ctxRef;
-  if (!ctx) return;
-  const isReboot = what === 'reboot';
-  const ok = await ctx.confirm({
-    title: isReboot ? '重启主控' : '关机',
-    message: isReboot
-      ? '舵机会保持当前姿势，不断电；页面会断开约 40 秒。'
-      : '断电后舵机立刻卸力，鸭子会趴下——先让它坐下，或扶着它。',
-    okText: isReboot ? '重启' : '关机',
-    danger: !isReboot,
-  });
-  if (!ok) return;
-  try {
-    const res = await ctx.run('sys.op', { op: what, confirm: true }, { timeout: 15000 });
-    toast(res?.note || (isReboot ? '正在重启…' : '正在关机…'), 'ok', 6000);
-  } catch { /* 已提示 */ }
 }

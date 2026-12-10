@@ -1,5 +1,6 @@
 /* 驱动管理：当前运行实例与待重启选择必须严格区分。 */
 import { h, btn, card, chip, toast, DASH } from '../ui.js';
+import { hostPowerClick, dismissHostPower } from '../host-power.js';
 
 const KIND = { servo: '舵机', tof: 'ToF', camera: '摄像头', fan: '风扇', imu: 'IMU' };
 const HEALTH = { ready: ['正常', 'ok'], unavailable: ['不可用', 'danger'], error: ['错误', 'danger'], unknown: ['未知', 'warn'] };
@@ -26,6 +27,7 @@ export function mount(ctx) {
 }
 
 export function unmount() {
+  dismissHostPower();
   if (unsub) unsub();
   unsub = null; ctxRef = null; listEl = null; summaryEl = null;
 }
@@ -72,7 +74,7 @@ function driverRow(item, available, pendingId) {
         fact('识别型号', models), fact('驱动版本', item.version || DASH),
         fact('接口兼容', item.compatible ? `兼容 · ${item.driver_api || DASH}` : '不兼容'), fact('提供方', item.provider || DASH))),
     h('div.driver-actions', {}, select, apply,
-      pendingId ? btn('立即重启生效', { kind: 'warn', size: 'sm', onClick: reboot }) : null));
+      pendingId ? btn('立即重启生效', { kind: 'warn', size: 'sm', onClick: hostPowerClick(ctxRef, 'reboot') }) : null));
 }
 
 function fact(label, value) {
@@ -86,11 +88,4 @@ async function choose(deviceClass, driverId, button) {
     toast(out.restart_required ? '选择已保存，重启后生效' : '当前已经是这个驱动', 'ok');
     setTimeout(() => ctxRef.link.refocus(), 100);
   } finally { button.disabled = false; }
-}
-
-async function reboot() {
-  const ok = await ctxRef.confirm({ title: '重启并切换驱动', message: '页面会断开约 40 秒。舵机会保持当前姿势，但请确保设备放置稳定。', okText: '重启' });
-  if (!ok) return;
-  await ctxRef.run('sys.op', { op: 'reboot', confirm: true }, { timeout: 15000 });
-  toast('正在重启，新的驱动会在启动时加载', 'ok', 6000);
 }

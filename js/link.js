@@ -86,8 +86,10 @@ export class Link {
       return;
     }
     this.ws = ws;
+    this.hello = null;
 
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this._backoff = BACKOFF_MIN;
       this._wasOpen = true;
       this.setStatus('open');
@@ -102,6 +104,7 @@ export class Link {
     };
 
     ws.onmessage = (ev) => {
+      if (this.ws !== ws) return;
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       this.lastMsgAt = Date.now();
@@ -110,12 +113,12 @@ export class Link {
 
     ws.onerror = () => {
       /* close 事件会紧跟着来，这里只记状态 */
-      if (this.status === 'open') this.setStatus('error');
+      if (this.ws === ws && this.status === 'open') this.setStatus('error');
     };
 
     ws.onclose = (ev) => {
-      const wasOpen = this.ws === ws;
-      if (wasOpen) this.ws = null;
+      if (this.ws !== ws) return;
+      this.ws = null;
       this._stopHeartbeat();
       this._failPending(ev.code === 4401 ? '登录过期了：重新登录一下' : '连接断了，命令没发出去');
       if (ev.code === 4401) {

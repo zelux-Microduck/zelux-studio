@@ -425,6 +425,7 @@ function openModal({ title, sub, body, footer, onClose, wide }) {
 
 /** 确认框 → Promise<boolean> */
 export function confirmDialog(opts = {}) {
+  if (opts.signal?.aborted) return Promise.resolve(false);
   return new Promise((resolve) => {
     const okText = opts.okText || '确认';
     const cancelText = opts.cancelText || '取消';
@@ -433,14 +434,19 @@ export function confirmDialog(opts = {}) {
       onClick: () => { m.close(true); },
     });
     const cancelBtn = btn(cancelText, { onClick: () => m.close(false) });
+    const abort = () => m.close(false);
     const m = openModal({
       title: opts.title || '确认',
       sub: opts.sub || '',
       body: opts.body || h('div', opts.message || ''),
       footer: [cancelBtn, okBtn],
       wide: opts.wide,
-      onClose: (r) => resolve(r === true),
+      onClose: (r) => {
+        opts.signal?.removeEventListener('abort', abort);
+        resolve(r === true);
+      },
     });
+    opts.signal?.addEventListener('abort', abort, { once: true });
   });
 }
 
