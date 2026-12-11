@@ -19,7 +19,7 @@ const context = vm.createContext({
 vm.runInContext(source.replace(/import\s*\{[\s\S]*?\}\s*from\s*'[^']+';/g, '').replace(/export /g, ''), context);
 context.pageContext = {
   link: { online: true },
-  state: () => ({ pad: { seq: 900 } }),
+  state: () => ({ sys: { backend: 'sim' }, pad: { seq: 900 } }),
   run: async (method, args) => {
     commands.push({method, args});
     return {drive_state: args.op === 'policy' && args.on ? 'ready' : 'owned', lease_generation: 42};

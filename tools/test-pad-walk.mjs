@@ -15,7 +15,7 @@ function fixture() {
     toast: (...args) => toasts.push(args), setInterval: () => 1, clearInterval: () => {}});
   vm.runInContext(source.replace(/import\s*\{[\s\S]*?\}\s*from\s*'[^']+';/g, '')
     .replace(/export /g, ''), context);
-  context.ctx = {link: {online: true}, state: () => ({pad: {seq: 0}}),
+  context.ctx = {link: {online: true}, state: () => ({sys: {backend: 'sim'}, pad: {seq: 0}}),
     run: async (method, args) => {
       calls.push(args);
       return {drive_state: args.op === 'control' ? 'owned' : args.on ? 'ready' : 'owned', lease_generation: 7};

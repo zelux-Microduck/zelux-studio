@@ -39,6 +39,9 @@ let timer = 0;
 let leaseGeneration = null;
 let drivePending = false;
 let initPending = false;
+let requestedStand = null;
+let standFailure = '';
+let legacyHome = false;
 let lifecycleEpoch = 0;
 let keyControls = null;
 const activeSticks = new Set();
@@ -52,6 +55,9 @@ export function page(ctx) {
   leaseGeneration = null;
   drivePending = false;
   initPending = false;
+  requestedStand = null;
+  standFailure = '';
+  legacyHome = false;
   axisBox.map = {};
   activeSticks.clear();
   axes.lx = 0; axes.ly = 0; axes.rx = 0; axes.ry = 0;
@@ -162,19 +168,22 @@ export function page(ctx) {
   add(mk('text', { class: 'tiny-label', x: 309, y: 138, 'text-anchor': 'middle' })).textContent = 'START';
   add(mk('text', { class: 'touch-label', x: 280, y: 93, 'text-anchor': 'middle' })).textContent = 'DUALSENSE STYLE';
 
+  const standStatus = h('div.hint-line', { role: 'status' });
+  const standButton = btn('站起来', { size: 'sm', onClick: () => tapKey('start') });
+  const walkButton = btn('开始走', { size: 'sm', kind: 'primary', onClick: () => walk(true) });
   const padCard = card({ title: '网页虚拟手柄', sub: '拖摇杆 = 推摇杆；松手立刻停车' },
     gamepad,
     h('div.stick-read', {},
       axisBox('lx', '左右'), axisBox('ly', '前后'), axisBox('rx', '转向'), axisBox('ry', '备用')),
+    standStatus,
     h('div.row', { style: { marginTop: '10px', flexWrap: 'wrap' } },
-      h('span.hint-line.grow', {}, '先按 Start 或「站起来」初始化，站稳后点「开始走」。×（A）默认触发「地上捡东西」。按住 L2 或 R2 张嘴，两个扳机都松开时合嘴。松开摇杆将速度归零。点「停止行走」退出步态，HD1910 在机身直立、关节稳定时缓慢回到 HOME；反馈异常会中止回位。离开页面会释放遥控。'),
-      btn('站起来', { size: 'sm', onClick: () => tapKey('start') }),
-      btn('开始走', { size: 'sm', kind: 'primary', onClick: () => walk(true) }),
+      h('span.hint-line.grow', {}, 'Start 与「站起来」执行相同操作。×（A）拾取，L2 或 R2 张嘴。松开摇杆停车，离开页面释放遥控。'),
+      standButton, walkButton,
       btn('停止行走', { size: 'sm', kind: 'warn', onClick: () => walk(false) })));
 
   el = {
     connChip, nameText, battText, sourceText, hintText, inputText, candBox, scanBtn, pairBtn,
-    gamepad, knobL, knobR, seqNode: null, axis: {},
+    gamepad, knobL, knobR, standStatus, standButton, walkButton, seqNode: null, axis: {},
   };
 
   bindStick(gamepad, knobL, 'l');
@@ -187,7 +196,7 @@ export function page(ctx) {
     h('div.page-head', {},
       h('div', {},
         h('h1.page-title', '手柄'),
-        h('div.page-desc', 'Start / 站起来初始化；开始走启用策略，停下关闭策略。网页控制权自动管理，离开页面只停车并释放控制权。顶栏卸力仍是急停。')),
+        h('div.page-desc', '站稳后点「开始走」启用摇杆。「停止行走」退出步态，顶栏的「卸力」可随时急停。')),
       h('div.page-head-actions', {},
         btn('去总控', { onClick: () => ctx.go('/') }))),
     h('div.pad-layout', {},
@@ -260,11 +269,16 @@ function paint(ctx) {
   const st = ctx.state() || {};
   const pad = st.pad || {};
   const online = ctx.link.online;
+  const stand = standView(st);
+  el.standStatus.textContent = !online ? '连接已断开' : initPending ? '正在请求站姿' : stand.text;
+  el.walkButton.disabled = !online || initPending || drivePending || !stand.canWalk || pad.armed === true;
+  el.standButton.disabled = !online || initPending || drivePending || stand.busy || pad.armed === true;
 
   el.connChip.replaceChildren(
     chip(pad.connected ? '实体已连接' : pad.virtual ? '虚拟手柄在用' : '没有手柄', pad.connected ? 'ok' : pad.virtual ? 'info' : 'warn'),
     chip(pad.drive_owner === 'web' ? '网页已接管' : '网页未接管', pad.drive_owner === 'web' ? 'info' : 'warn'),
     st.robot?.telemetry?.fresh !== true ? chip('策略状态未知', 'warn')
+      : st.robot.state?.execution?.ground_recovery?.policy_active === true ? chip('起身与平衡策略运行中', 'info')
       : st.robot?.state?.policy && st.robot.state.policy !== 'held' && st.robot.state.safety?.limp === false
         ? chip('策略运行中', 'ok') : chip('策略未运行'),
     pad.drive_state === 'enabling' ? chip('正在确认策略…', 'warn')
@@ -312,6 +326,88 @@ function paint(ctx) {
   if (spNode) spNode.title = `vx ${fmt.f2(sp.vx)} m/s · wz ${fmt.f2(sp.wz)} rad/s`;
 }
 
+const POSTURES = {prone: '俯卧', supine: '仰卧', left_side: '左侧卧', right_side: '右侧卧', upright: '直立'};
+
+function standFailureText({reason, posture}, liveState) {
+  if (reason === 'this starting posture has no verified ground recovery' && posture === 'unknown') {
+    const gravity = liveState?.robot?.state?.safety?.gravity;
+    const imu = liveState?.imu?.management;
+    let angle = '';
+    if (imu?.ready === true && imu.sensor?.consecutive_stale_blocks === 0
+        && Array.isArray(gravity) && gravity.length === 3 && gravity.every(Number.isFinite)) {
+      const [x, y, z] = gravity;
+      const normSquared = x * x + y * y + z * z;
+      if (normSquared >= 0.8 && normSquared <= 1.2) {
+        const degrees = Math.atan2(Math.hypot(x, y), -z) * 180 / Math.PI;
+        angle = `当前躯干倾角 ${degrees.toFixed(1)}°。`;
+      }
+    }
+    return `上次请求时，主控未识别出可恢复的躺姿，起身动作未启动。${angle}`;
+  }
+  const reasons = {
+    'no ground recovery posture is enabled': '这台机器人尚未启用倒地自动起身，起身动作未启动。',
+    'this starting posture has no verified ground recovery': `当前${POSTURES[posture] || '姿态'}尚未通过起身验证`,
+    'joint feedback moved away from the confirmed HOME hold': '关节未能持续保持 HOME，已停止起身',
+    'joint feedback diverged during parking': '回到 HOME 时关节跟随误差过大，已停止起身',
+    'no fresh joint feedback; check the servo bus': '未收到关节反馈，请检查舵机总线',
+    'ground recovery lost fresh IMU or joint feedback': 'IMU 或关节反馈已中断',
+    'ground recovery control samples interrupted': '控制采样已中断',
+    'ground recovery timed out': '起身超时',
+    'ground recovery requires the HD1910 walking policy': '请检查 HD1910 行走策略配置',
+    'ground recovery policy unavailable': '起身策略不可用',
+    'body tilted before standing was confirmed': '确认站稳前躯干发生倾斜，请保持直立后重新点「站起来」',
+    'driving connection disconnected': '手柄连接已断开，请回到手柄页重新点「站起来」',
+    'standing posture lost; stand up again': '机身已偏离站姿，请重新按「站起来」',
+  };
+  return reason ? `起身未完成 · ${reasons[reason] || reason}` : '起身未完成，请重新检查姿态';
+}
+
+function standView(st) {
+  const robot = st?.robot;
+  const recovery = robot?.state?.execution?.ground_recovery;
+  const backend = st?.sys?.backend ?? ctxRef?.session?.()?.backend;
+  const receivedAt = ctxRef?.store?.get?.('stAt');
+  const frameCurrent = ctxRef?.store?.get?.('frameFresh') !== false
+    && (receivedAt === undefined || (receivedAt > 0 && Date.now() - receivedAt <= 1000));
+  const fresh = frameCurrent && robot?.telemetry?.fresh === true;
+  const legacyIdle = legacyHome && requestedStand === null && recovery?.phase === 'idle';
+  if (fresh && recovery && !legacyIdle) {
+    const {phase, request_id: id, posture} = recovery;
+    const ready = phase === 'standing' && recovery.walk_ready === true && Number.isSafeInteger(id) && id > 0;
+    const ownsLease = Number.isSafeInteger(leaseGeneration) && leaseGeneration === st.pad?.drive_generation;
+    if (ready && (!ownsLease || requestedStand === null)) {
+      const text = Number.isSafeInteger(st.pad?.drive_generation)
+        ? '已站稳，请在发起起身的手柄页点「开始走」，或先在原页面释放控制权'
+        : '已站稳，请在本页重新点「站起来」以取得控制权';
+      return {text, canWalk: false};
+    }
+    if (requestedStand !== null && id !== requestedStand) {
+      return {text: standFailure || '等待本次起身的实时状态', canWalk: false};
+    }
+    const phases = {idle: st.pad?.armed ? '行走已启用' : '可按「站起来」检查姿态',
+      assessing: '正在判断姿态', recovering: POSTURES[posture] ? `正在从${POSTURES[posture]}起身` : '正在起身',
+      confirming: '正在确认站稳', standing: ready ? '已站稳，等待行走'
+        : recovery.reason === 'walking requires a loaded HD1910 walking policy at 50 Hz'
+          ? '已站稳，开始走需要加载 50 Hz 的 HD1910 行走策略' : '已站稳，等待驾驶条件就绪',
+      failed: phase === 'failed' ? standFailureText(recovery, st) : ''};
+    return {text: phases[phase] || '等待主控报告起身状态', id: ready ? id : null,
+      canWalk: ready && id === requestedStand && ownsLease,
+      busy: ['assessing', 'recovering', 'confirming'].includes(phase)};
+  }
+  // Health can explain a lost sensor stream. Only the live robot stream can authorize walking.
+  const health = st?.imu?.management;
+  const diagnostic = health?.execution?.ground_recovery;
+  if (requestedStand !== null && health?.available && diagnostic?.request_id === requestedStand && diagnostic.phase === 'failed') {
+    return {text: standFailureText(diagnostic), canWalk: false};
+  }
+  if (standFailure) return {text: standFailure, canWalk: false};
+  if (requestedStand !== null || (backend !== 'sim' && !fresh)) {
+    return {text: '等待主控的实时姿态反馈', canWalk: false};
+  }
+  if (backend !== 'sim' && !legacyHome) return {text: '请先按「站起来」检查姿态', canWalk: false};
+  return {text: legacyHome ? '主控已接受关节回中，请人工确认机身直立后开始走' : '', canWalk: true};
+}
+
 // Pure presentation: missing/stale telemetry is unknown, never a measured zero velocity.
 export function motionText(pad = {}, robot = {}) {
   const vector = values => Array.isArray(values) && values.length === 3
@@ -344,6 +440,7 @@ function bindStick(svg, knob, side) {
 
   knob.addEventListener('pointerdown', (e) => {
     e.preventDefault();
+    if (!timer || !Number.isSafeInteger(leaseGeneration) || drivePending || ctxRef?.state()?.pad?.armed !== true) return;
     knob.setPointerCapture(e.pointerId);
     knob.classList.add('is-live');
     activeSticks.add(side);
@@ -353,7 +450,7 @@ function bindStick(svg, knob, side) {
   });
 
   knob.addEventListener('pointermove', (e) => {
-    if (!knob.hasPointerCapture || !knob.hasPointerCapture(e.pointerId)) return;
+    if (!activeSticks.has(side) || !knob.hasPointerCapture(e.pointerId)) return;
     const p = toLocal(e);
     updateStick(side, p.x, p.y, knob, cx, cy, R);
   });
@@ -468,6 +565,9 @@ function visibilityChanged() {
 function suspendDriving() {
   lifecycleEpoch += 1;
   initPending = false;
+  requestedStand = null;
+  standFailure = '';
+  legacyHome = false;
   drivePending = false;
   activeSticks.clear();
   axes.lx = axes.ly = axes.rx = axes.ry = 0;
@@ -496,8 +596,8 @@ async function tapKey(key, node) {
   if (!ctxRef) return;
   if (key === 'start') {
     // Virtual Start initializes only; the top bar remains the emergency stop.
-    if (initPending || drivePending) return;
-    if (Number.isSafeInteger(leaseGeneration)) {
+    if (initPending || drivePending || standView(ctxRef.state?.()).busy) return;
+    if (Number.isSafeInteger(leaseGeneration) && requestedStand === null) {
       if (ctxRef.state?.()?.pad?.armed) {
         toast('请先点「停止行走」，再初始化站姿', 'warn');
         return;
@@ -509,10 +609,25 @@ async function tapKey(key, node) {
     const epoch = lifecycleEpoch;
     initPending = true;
     try {
-      const data = await ctx.cmd('pad.op', { op: 'init' }, { timeout: 8000 });
-      if (ctxRef !== ctx || lifecycleEpoch !== epoch) return;
-      if (data?.accepted !== true) toast('初始化请求未确认，请检查设备状态', 'warn');
-      else toast('已接受初始化请求；不代表已经站稳，请等待状态确认后再点「开始走」', 'ok');
+      const data = await ctx.cmd('pad.op', { op: 'init', ground_recovery: true }, { timeout: 8000 });
+      if (ctxRef !== ctx || lifecycleEpoch !== epoch) {
+        if (Number.isSafeInteger(data?.lease_generation) && ctx.link?.online) {
+          ctx.cmd('pad.op', { op: 'control', on: false, lease_generation: data.lease_generation }).catch(() => {});
+        }
+        return;
+      }
+      if (data?.accepted !== true) toast('站姿请求未确认，请检查设备状态', 'warn');
+      else {
+        const status = data.ground_recovery;
+        requestedStand = status?.request_id ?? null;
+        if (status) leaseGeneration = data.lease_generation ?? null;
+        legacyHome = !status;
+        standFailure = status?.phase === 'failed' ? standFailureText(status) : '';
+        if (status && (!Number.isSafeInteger(requestedStand) || requestedStand <= 0 || !Number.isSafeInteger(leaseGeneration))) {
+          standFailure = '主控未确认本次起身，请重新按「站起来」';
+        }
+        toast(standFailure || (legacyHome ? '已请求关节回中，请人工确认机身直立' : '起身请求已接受'), standFailure ? 'warn' : 'info');
+      }
     } catch (err) {
       if (ctxRef === ctx && lifecycleEpoch === epoch) toast(err.message || String(err), 'error');
     } finally {
@@ -585,29 +700,35 @@ function drive(on) {
 async function walk(on) {
   if (!ctxRef || initPending || drivePending) return;
   const ctx = ctxRef;
+  const stand = standView(ctx.state?.());
+  if (on && !stand.canWalk) return;
   if (!Number.isSafeInteger(leaseGeneration)) {
     // Only an explicit walk/stop action acquires control; opening the page does not.
     const acquisition = drive(true);
     const epoch = lifecycleEpoch;
     if (!await acquisition || ctxRef !== ctx || lifecycleEpoch !== epoch) return;
   }
-  return setPolicy(on);
+  return setPolicy(on, stand.id);
 }
 
-function setPolicy(on) {
+function setPolicy(on, standRequestId) {
   if (!ctxRef || initPending || drivePending) return;
   if (!Number.isSafeInteger(leaseGeneration)) {
     toast('请先接管遥控，再启动或停止策略', 'warn');
     return;
   }
   const ctx = ctxRef;
+  const stand = standView(ctx.state?.());
+  if (on && (!stand.canWalk || (standRequestId !== undefined && stand.id !== standRequestId))) return;
   const generation = leaseGeneration;
   const epoch = ++lifecycleEpoch;
   drivePending = true;
   stopStream(false);
   activeSticks.clear();
   axes.lx = axes.ly = axes.rx = axes.ry = 0;
-  return ctx.run('pad.op', {op: 'policy', on, lease_generation: generation}).then(result => {
+  const request = {op: 'policy', on, lease_generation: generation};
+  if (on && stand.id != null) request.stand_request_id = stand.id;
+  return ctx.run('pad.op', request).then(result => {
     if (ctxRef !== ctx || lifecycleEpoch !== epoch) {
       if (ctx.link.online) ctx.cmd('pad.op', {op: 'control', on: false, lease_generation: generation}).catch(() => {});
       return;
@@ -617,7 +738,10 @@ function setPolicy(on) {
       leaseGeneration = null;
       return;
     }
-    if (on && result?.drive_state === 'ready') startStream();
+    if (on && result?.drive_state === 'ready') {
+      requestedStand = null;
+      startStream();
+    }
     else if (on) toast('策略尚未确认就绪，摇杆保持关闭', 'warn');
     else if (result?.warning) toast(result.warning, 'warn');
   }).catch(err => {
