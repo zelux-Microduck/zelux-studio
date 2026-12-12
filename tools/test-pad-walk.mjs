@@ -97,4 +97,29 @@ function fixture() {
   assert.ok(source.includes("{ op: 'key', key, down, lease_generation: leaseGeneration }"),
     'held pointer keys must carry the same lease as taps');
 }
-console.log('PASS: walk/stop ownership, fault warnings and leased skill keys');
+{
+  const {context, calls, run} = fixture();
+  const execution = {state: 'fault', policy_enabled: false, fault: 'walk IMU feedback timed out',
+    ground_recovery: {phase: 'standing', walk_ready: true, request_id: 9}};
+  const st = {robot: {telemetry: {fresh: true}, state: {execution}}, pad: {armed: true, drive_generation: 7}};
+  context.ctx.state = () => st;
+  run('leaseGeneration = 7; requestedStand = 9');
+  const view = () => run('standView(ctx.state())');
+  assert.match(view().text, /反馈未及时恢复.*先点「停止行走」/);
+  assert.equal(view().canWalk, false);
+  await run('walk(true)');
+  assert.equal(calls.length, 0);
+  await run('walk(false)');
+  assert.equal(calls.at(-1).on, false);
+  st.pad.armed = false;
+  execution.fault = 'walk IMU recovered outside upright range';
+  assert.match(view().text, /机身倾斜过大.*「站起来」/);
+  assert.doesNotMatch(view().text, /「停止行走」/);
+  st.robot.telemetry.fresh = false;
+  assert.equal(view().walkFault, undefined);
+  st.imu = {management: {available: true, age_s: 0.2, execution}};
+  assert.equal(view().walkFault, true, 'current health still explains a stop after joint frames cease');
+  st.imu.management.age_s = 2;
+  assert.equal(view().walkFault, undefined);
+}
+console.log('PASS: walk/stop ownership, IMU fault reporting and leased skill keys');

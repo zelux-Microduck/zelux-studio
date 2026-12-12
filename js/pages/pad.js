@@ -278,12 +278,13 @@ function paint(ctx) {
     chip(pad.connected ? '实体已连接' : pad.virtual ? '虚拟手柄在用' : '没有手柄', pad.connected ? 'ok' : pad.virtual ? 'info' : 'warn'),
     chip(pad.drive_owner === 'web' ? '网页已接管' : '网页未接管', pad.drive_owner === 'web' ? 'info' : 'warn'),
     st.robot?.telemetry?.fresh !== true ? chip('策略状态未知', 'warn')
+      : stand.walkFault ? chip('行走已停止', 'danger')
       : st.robot.state?.execution?.ground_recovery?.policy_active === true ? chip('起身与平衡策略运行中', 'info')
       : st.robot?.state?.policy && st.robot.state.policy !== 'held' && st.robot.state.safety?.limp === false
         ? chip('策略运行中', 'ok') : chip('策略未运行'),
     pad.drive_state === 'enabling' ? chip('正在确认策略…', 'warn')
       : pad.drive_state === 'fault' ? chip('策略操作未确认', 'danger')
-        : chip(pad.armed ? '摇杆输入已启用' : '摇杆输入未启用'),
+        : chip(stand.walkFault ? '摇杆输入无效' : pad.armed ? '摇杆输入已启用' : '摇杆输入未启用'),
     pad.mode ? chip(`模式 ${pad.mode}`) : null,
     pad.dropped ? chip(`丢弃 ${pad.dropped} 包`, 'warn') : null,
   );
@@ -370,6 +371,21 @@ function standView(st) {
   const frameCurrent = ctxRef?.store?.get?.('frameFresh') !== false
     && (receivedAt === undefined || (receivedAt > 0 && Date.now() - receivedAt <= 1000));
   const fresh = frameCurrent && robot?.telemetry?.fresh === true;
+  const health = st?.imu?.management;
+  // A recent health reply can explain a stop even when joint frames have ceased.
+  const diagnosticCurrent = frameCurrent && health?.available === true
+    && Number.isFinite(health.age_s) && health.age_s >= 0 && health.age_s <= 1;
+  const execution = (fresh && robot?.state?.execution) || (diagnosticCurrent && health.execution);
+  if (execution?.state === 'fault' && execution.policy_enabled === false) {
+    let reason;
+    if (execution.fault === 'walk IMU feedback timed out') reason = 'IMU 中断后，姿态与关节反馈未及时恢复，行走已停止';
+    if (execution.fault === 'walk IMU recovered outside upright range') reason = 'IMU 中断期间机身倾斜过大，行走已停止';
+    if (reason) {
+      const next = st.pad?.armed ? '请先点「停止行走」，待姿态反馈正常后再点「站起来」'
+        : '待姿态反馈正常后，请点「站起来」';
+      return {text: `${reason}。${next}。`, canWalk: false, walkFault: true};
+    }
+  }
   const legacyIdle = legacyHome && requestedStand === null && recovery?.phase === 'idle';
   if (fresh && recovery && !legacyIdle) {
     const {phase, request_id: id, posture} = recovery;
@@ -395,7 +411,6 @@ function standView(st) {
       busy: ['assessing', 'recovering', 'confirming'].includes(phase)};
   }
   // Health can explain a lost sensor stream. Only the live robot stream can authorize walking.
-  const health = st?.imu?.management;
   const diagnostic = health?.execution?.ground_recovery;
   if (requestedStand !== null && health?.available && diagnostic?.request_id === requestedStand && diagnostic.phase === 'failed') {
     return {text: standFailureText(diagnostic), canWalk: false};
