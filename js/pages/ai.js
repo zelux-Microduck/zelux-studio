@@ -94,6 +94,9 @@ export function page(ctx) {
   const voice = h('select.input');
   const style = h('select.input', {}, choice('normal', '常规'), choice('roast', '吐槽'));
   const wake = h('input', { type: 'checkbox' });
+  const adaptive = h('input', { type: 'checkbox' });
+  const adaptiveField = field('唤醒后按环境噪声调节收音', adaptive);
+  adaptiveField.hidden = true;
   const keyword = h('input.input', { placeholder: '小鸭小鸭' });
   const preset = h('select.input');
   const presetName = h('input.input', { placeholder: '输入新预设名' });
@@ -102,7 +105,7 @@ export function page(ctx) {
   const localField = field('本地模型名', localModel);
   const extras = h('div.model-form', { hidden: true },
     field('对话模型来源', mode), localField, field('音色', voice), preview,
-    field('说话风格', style), field('启用语音唤醒', wake), field('模型支持的唤醒词', keyword));
+    field('说话风格', style), field('启用语音唤醒', wake), field('模型支持的唤醒词', keyword), adaptiveField);
   const cloudPresets = h('div.model-form', { hidden: true },
     field('云端预设', preset), field('将当前云端配置另存为', presetName));
   const cloudFields = h('div.model-form', { hidden: true },
@@ -138,7 +141,7 @@ export function page(ctx) {
     micBtn, micState, micHint, latChip, chat, chatInput, skillGrid, skillNote,
     baseUrl, modelName, apiKey, provider, keyChip, cfgResult, chips: pageEl.querySelector('#ai-chips'),
     saveBtn, testBtn, mode, localModel, voice, style, wake, keyword, preset, presetName, extras, cloudFields,
-    showModelFields, stopVoice, outputLevel,
+    showModelFields, stopVoice, outputLevel, adaptive, adaptiveField,
   };
 
   renderChat();
@@ -520,6 +523,8 @@ function applyCfg(cfg) {
     el.voice.value = cfg.voice_id || '';
     el.style.value = cfg.voice_style || 'normal';
     el.wake.checked = !!cfg.wake_enabled;
+    el.adaptiveField.hidden = typeof cfg.adaptive_speech_threshold !== 'boolean';
+    el.adaptive.checked = cfg.adaptive_speech_threshold === true;
     el.keyword.value = cfg.wake_keyword || '';
     el.preset.replaceChildren(h('option', { value: '' }, '自定义'), ...options(cfg.cloud_presets || []));
     el.preset.value = cfg.cloud_preset || '';
@@ -546,6 +551,7 @@ async function saveCfg() {
     Object.assign(args, { model_mode: el.mode.value, local_model: el.localModel.value.trim(),
       voice_style: el.style.value, wake_enabled: el.wake.checked, wake_keyword: el.keyword.value.trim() });
     if (el.voice.value) args.voice_id = el.voice.value;
+    if (!el.adaptiveField.hidden) args.adaptive_speech_threshold = el.adaptive.checked;
     if (!el.cloudFields.hidden && el.presetName.value.trim()) args.save_cloud_preset = el.presetName.value.trim();
   }
   if (!el.cloudFields.hidden && key) args.api_key = key;
