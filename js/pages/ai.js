@@ -91,6 +91,9 @@ export function page(ctx) {
   const field = (label, control) => h('label.field', {}, h('span.field-label', label), control);
   const mode = h('select.input', {}, choice('cloud', '云端模型'), choice('local', '主控本地模型'));
   const localModel = h('input.input', { placeholder: 'local' });
+  const fallback = h('input', { type: 'checkbox', disabled: true });
+  const fallbackField = field('云端暂不可用时，本轮使用主控本地模型', fallback);
+  fallbackField.hidden = true;
   const voice = h('select.input');
   const style = h('select.input', {}, choice('normal', '常规'), choice('roast', '吐槽'));
   const wake = h('input', { type: 'checkbox' });
@@ -104,7 +107,7 @@ export function page(ctx) {
     ctx.run('ai.op', { op: 'voice_preview', voice_id: voice.value }, { timeout: 30000 }).catch(() => {}) });
   const localField = field('本地模型名', localModel);
   const extras = h('div.model-form', { hidden: true },
-    field('对话模型来源', mode), localField, field('音色', voice), preview,
+    field('对话模型来源', mode), fallbackField, localField, field('音色', voice), preview,
     field('说话风格', style), field('启用语音唤醒', wake), field('模型支持的唤醒词', keyword), adaptiveField);
   const cloudPresets = h('div.model-form', { hidden: true },
     field('云端预设', preset), field('将当前云端配置另存为', presetName));
@@ -113,11 +116,13 @@ export function page(ctx) {
     h('label.field.full', {}, h('span.field-label', 'API Key', keyChip), apiKey), field('Provider', provider));
   function showModelFields() {
     const local = !extras.hidden && mode.value === 'local';
-    localField.hidden = !local;
+    fallbackField.hidden = extras.hidden || local || fallback.disabled;
+    localField.hidden = !(local || (!fallbackField.hidden && fallback.checked));
     cloudFields.hidden = local;
     cloudPresets.hidden = extras.hidden || local;
   }
   mode.addEventListener('change', showModelFields);
+  fallback.addEventListener('change', showModelFields);
   preset.addEventListener('change', async () => {
     if (!preset.value) return;
     try { applyCfg(await ctx.run('ai.op', { op: 'config', cloud_preset: preset.value })); }
@@ -141,7 +146,7 @@ export function page(ctx) {
     micBtn, micState, micHint, latChip, chat, chatInput, skillGrid, skillNote,
     baseUrl, modelName, apiKey, provider, keyChip, cfgResult, chips: pageEl.querySelector('#ai-chips'),
     saveBtn, testBtn, mode, localModel, voice, style, wake, keyword, preset, presetName, extras, cloudFields,
-    showModelFields, stopVoice, outputLevel, adaptive, adaptiveField,
+    showModelFields, stopVoice, outputLevel, adaptive, adaptiveField, fallback,
   };
 
   renderChat();
@@ -176,6 +181,7 @@ function paint(ctx) {
   const ai = st.ai || {};
   if (ctx.link.online) {
     if (configSocket !== ctx.link.ws) {
+      streamingNode = null;
       configSocket = ctx.link.ws;
       cfgLoaded = false;
       savedWake = null;
@@ -299,25 +305,21 @@ function onEvent(name, data) {
     if (data.text) el.micHint.textContent = `在听：${data.text}`;
   } else if (name === 'ai.delta') {
     thinking = false;
-    if (!streamingNode) {
-      streamingNode = pushMsg('ai', '', { streaming: true });
+    if (!streamingNode || streamingNode.msg.turn !== data.turn) {
+      streamingNode = pushMsg('ai', '', { streaming: true, turn: data.turn,
+        socket: configSocket, model_route: data.model_route });
     }
-    const m = messages[messages.length - 1];
-    if (m && m.streaming) {
-      m.text += data.text || '';
-      if (streamingNode.body) streamingNode.body.textContent = m.text;
-    }
+    streamingNode.msg.text += data.text || '';
+    if (streamingNode.body) streamingNode.body.textContent = streamingNode.msg.text;
   } else if (name === 'ai.reply') {
     thinking = false;
-    streamingNode = null;
-    if (data.text) {
-      const last = messages[messages.length - 1];
-      const dup = last && last.role === 'ai' && last.text === data.text && Date.now() - last.at < 2500;
-      if (!dup) pushMsg('ai', data.text, { source: data.source, skill: data.skill });
-    }
+    const last = messages[messages.length - 1];
+    if (data.turn != null || streamingNode || last?.role !== 'ai' ||
+        last.text !== data.text || Date.now() - last.at >= 2500) finishChatReply(data);
     replyMark = Date.now();
   } else if (name === 'ai.error') {
     thinking = false;
+    streamingNode = null;
     if (data.error) toast(data.error, 'error', 6000);
   } else if (name === 'ai.latency') {
     if (data.total != null) {
@@ -329,6 +331,21 @@ function onEvent(name, data) {
 }
 
 /* ---------------------------------------------------------------- 对话 */
+function finishChatReply(data) {
+  if (!data.text) return;
+  const meta = { source: data.source, skill: data.skill, model_route: data.model_route,
+    interrupted: data.interrupted === true, streaming: false };
+  const existing = data.turn == null ? streamingNode?.msg :
+    messages.find(m => m.role === 'ai' && m.turn === data.turn && m.socket === configSocket);
+  if (existing) {
+    Object.assign(existing, meta, { text: data.text });
+    if (existing === streamingNode?.msg) streamingNode = null;
+    renderChat();
+  } else {
+    pushMsg('ai', data.text, { ...meta, turn: data.turn, socket: configSocket });
+  }
+}
+
 function pushMsg(role, text, extra = {}) {
   const msg = { role, text, at: Date.now(), ...extra };
   messages.push(msg);
@@ -349,9 +366,13 @@ function renderChat() {
   }
   el.chat.replaceChildren(...messages.map((m) => {
     const body = h('div.bubble-msg', m.text || (m.streaming ? '…' : ''));
+    if (m === streamingNode?.msg) streamingNode.body = body;
     const meta = h('div.bubble-meta', {},
       h('span', {}, fmt.clock(m.at / 1000)),
       m.skill ? h('span', {}, `技能 ${m.skill}`) : null,
+      m.model_route === 'local_fallback' ? h('span', {},
+        m.skill ? '本轮由主控本地模型选择技能' : '本轮由主控本地模型回答') : null,
+      m.interrupted ? h('span', {}, '回复已中断') : null,
       m.role === 'ai' ? h('button', {
         class: 'bubble-play', type: 'button',
         onclick: () => say(m.text),
@@ -370,6 +391,8 @@ function renderChat() {
 async function sendChat() {
   const ctx = ctxRef;
   if (!ctx || thinking) return;
+  const chat = el.chat;
+  const socket = ctx.link.ws;
   const text = (el.chatInput.value || '').trim();
   if (!text) { el.chatInput.focus(); return; }
   el.chatInput.value = '';
@@ -379,19 +402,20 @@ async function sendChat() {
   const before = Date.now();
   try {
     const res = await ctx.run('ai.op', { op: 'chat', text }, { timeout: 90000 });
+    if (chat !== el.chat || socket !== ctx.link.ws) return;
     if (res && res.ok === false) {
       pushMsg('ai', res.error || '没答上来', { bad: true });
-    } else if (res?.speech && replyMark < before) {
-      // 事件没到（例如 WS 刚好重连），用返回值兜一次
-      pushMsg('ai', res.speech, { source: res.source, skill: res.skill });
+    } else if (res?.speech && (res.turn != null || replyMark < before)) {
+      finishChatReply({ ...res, text: res.speech });
     }
   } catch (err) {
-    pushMsg('ai', err.message || '出错了', { bad: true });
+    if (chat === el.chat && socket === ctx.link.ws) pushMsg('ai', err.message || '出错了', { bad: true });
   } finally {
-    thinking = false;
-    streamingNode = null;
-    renderChat();
-    if (ctxRef) paint(ctxRef);
+    if (chat === el.chat) {
+      thinking = false;
+      renderChat();
+      if (ctxRef) paint(ctxRef);
+    }
   }
 }
 
@@ -515,6 +539,8 @@ function applyCfg(cfg) {
   el.provider.value = cfg.provider || '';
   savedWake = typeof cfg.wake_enabled === 'boolean' ? { enabled: cfg.wake_enabled, keyword: cfg.wake_keyword } : null;
   el.extras.hidden = !('model_mode' in cfg);
+  el.fallback.disabled = typeof cfg.cloud_fallback_local !== 'boolean';
+  el.fallback.checked = cfg.cloud_fallback_local === true;
   if (!el.extras.hidden) {
     const options = entries => entries.map(item => h('option', { value: item.id }, item.name || item.id));
     el.mode.value = cfg.model_mode;
@@ -551,6 +577,7 @@ async function saveCfg() {
     Object.assign(args, { model_mode: el.mode.value, local_model: el.localModel.value.trim(),
       voice_style: el.style.value, wake_enabled: el.wake.checked, wake_keyword: el.keyword.value.trim() });
     if (el.voice.value) args.voice_id = el.voice.value;
+    if (!el.cloudFields.hidden && !el.fallback.disabled) args.cloud_fallback_local = el.fallback.checked;
     if (!el.adaptiveField.hidden) args.adaptive_speech_threshold = el.adaptive.checked;
     if (!el.cloudFields.hidden && el.presetName.value.trim()) args.save_cloud_preset = el.presetName.value.trim();
   }
